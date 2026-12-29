@@ -105,7 +105,7 @@ fun CompileMockKvmDylib() -> String {
 
 @Test
 fun TestKvmUapiIoctlsAndStructLayouts(t: ^testing.Test) {
-	t.Equal(VERSION, "0.1.0")
+	t.Equal(VERSION, "0.1.1")
 	t.Equal(KVM_API_VERSION, 12i32)
 	t.Equal(KVM_GET_API_VERSION, 0xAE00u64)
 	t.Equal(KVM_CREATE_VM, 0xAE01u64)
@@ -212,11 +212,17 @@ fun TestKvmRealClangMockDylibMicroVmE2E(t: ^testing.Test) {
 	let getObsMagic = MustOk(dynload.Sym(inspectHandle, "mock_kvm_observed_mmio_magic")).AsFunc[() -> U32]()
 	let getOpenOk = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_open_ok")).AsFunc[() -> U64]()
 
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeMemSets = unsafe { getMemSetCount.Call() }
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeUnmaps = unsafe { getMemUnmapCount.Call() }
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeIrqs = unsafe { getIrqCount.Call() }
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeIrqchips = unsafe { getIrqchipCount.Call() }
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeCloses = unsafe { getCloseCount.Call() }
+	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
 	let beforeMunmaps = unsafe { getMunmapCount.Call() }
 
 	// 1. Construct full x86_64 vmm.MicroVm backed by KvmBackend loading real clang mock .dylib!
@@ -243,13 +249,21 @@ fun TestKvmRealClangMockDylibMicroVmE2E(t: ^testing.Test) {
 	t.Equal(vm.backend.LoadedLibraryPath(), libPath)
 	t.Equal(vm.backend.ApiVersion(), 12i32)
 	t.Equal(vm.backend.VcpuMmapSize(), 4096)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getOpenOk.Call() }, 1u64)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getIrqchipCount.Call() }, beforeIrqchips + 1u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getMemSetCount.Call() }, beforeMemSets + 1u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getRegSlot.Call() }, 0u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getRegFlags.Call() }, KVM_MEM_LOG_DIRTY_PAGES)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getRegGpa.Call() }, ramBase)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getRegSize.Call() }, ramSize)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getRegUaddrNonNull.Call() }, 1u64)
 
 	// 2. Load raw kernel and verify KVM_SET_REGS / KVM_GET_REGS round-trip.
@@ -280,28 +294,38 @@ fun TestKvmRealClangMockDylibMicroVmE2E(t: ^testing.Test) {
 	t.Equal(report.exitsHandled, 7u64)
 	t.Equal(vm.ioPortLastOutPort, 0x03F8u16)
 	t.Equal(vm.ioPortLastOutVal, 0x41u64)
+	// SAFETY: mock_kvm_observed_mmio_magic is a resolved zero-arg scalar C function.
 	t.Equal(unsafe { getObsMagic.Call() }, vmm_virtio.VIRTIO_MMIO_MAGIC)
 	t.Equal(vm.bus.HandleRead(vmm_virtio.CONSOLE_MMIO_BASE + vmm_virtio.REG_STATUS, 4u8), 15u64)
 
 	// 4. Inject IRQ and verify KVM_IRQ_LINE layout on C side.
 	MustOk(vm.backend.InjectIrq(vm.vmId, 5u32, true))
 	t.Equal(vm.backend.IrqInjectCount(vm.vmId), 1u64)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getIrqCount.Call() }, beforeIrqs + 1u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getIrqLine.Call() }, 5u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getIrqLevel.Call() }, 1u32)
 
 	// 5. UnmapMemory + Destroy verified on C side.
 	MustOk(vm.backend.UnmapMemory(vm.vmId, 0u32))
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getMemUnmapCount.Call() }, beforeUnmaps + 1u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getUnmapSize.Call() }, 0u64)
 
 	MustOk(vm.Destroy())
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getMunmapCount.Call() }, beforeMunmaps + 1u32)
 	// Closed vcpuFd (300), vmFd (200), and kvmFd (100) -> +3 closes.
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getCloseCount.Call() }, beforeCloses + 3u32)
 
 	// 6. Verify aarch64 KVM_SET_ONE_REG / KVM_GET_ONE_REG path end-to-end!
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	let beforeOneSets = unsafe { getOneRegSets.Call() }
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	let beforeOneGets = unsafe { getOneRegGets.Call() }
 	var armKvm = KvmBackend.NewWithLibraryPath(libPath, DEFAULT_KVM_DEVICE_PATH)
 	let armVmId = MustOk(armKvm.CreateVm(vmm_backend.VmConfig.Default(vmm_backend.Arch.Aarch64, 65536u64)))
@@ -317,7 +341,114 @@ fun TestKvmRealClangMockDylibMicroVmE2E(t: ^testing.Test) {
 	t.Equal(armBack.sp, 0x4000_F000u64)
 	t.Equal(armBack.flags, 0x3C5u64)
 	t.Equal(armBack.gpr[3], 0xBEEF_1234_5678_9ABCu64)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getOneRegSets.Call() }, beforeOneSets + 19u32)
+	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
 	t.Equal(unsafe { getOneRegGets.Call() }, beforeOneGets + 19u32)
 	MustOk(armKvm.DestroyVm(armVmId))
+}
+
+@Test
+fun TestKvmConfigValidationNulPathAndUnknownVm(t: ^testing.Test) {
+	// Empty devicePath falls back to DEFAULT_KVM_DEVICE_PATH
+	let cfgFallback = KvmConfig.WithLibraryPath("/tmp/mock.so", "")
+	t.Equal(cfgFallback.devicePath, DEFAULT_KVM_DEVICE_PATH)
+
+	// Interior NUL in devicePath must be rejected with InvalidInput before opening any library.
+	var nulBackend = KvmBackend.NewWithLibraryPath("/tmp/mock.so", "/dev/kvm\0evil")
+	match nulBackend.CreateVm(vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, 65536u64)) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.InvalidInput)
+		.Ok(_) => t.Fail("interior NUL devicePath must fail")
+	}
+
+	// Invalid VmConfig bounds rejected cleanly
+	var backend = KvmBackend.New()
+	let zeroMem = vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, 0u64)
+	match backend.CreateVm(zeroMem) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.InvalidInput)
+		.Ok(_) => t.Fail("zero memoryBytes must fail")
+	}
+	var badVcpus = vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, 65536u64)
+	badVcpus.vcpuCount = 0i32
+	match backend.CreateVm(badVcpus) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.InvalidInput)
+		.Ok(_) => t.Fail("vcpuCount=0 must fail")
+	}
+	badVcpus.vcpuCount = 512i32
+	match backend.CreateVm(badVcpus) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.InvalidInput)
+		.Ok(_) => t.Fail("vcpuCount > maxVcpus must fail")
+	}
+
+	// Unknown VM ID operations return NotFound cleanly
+	t.Equal(backend.IrqInjectCount(777u32), 0u64)
+	match backend.DestroyVm(777u32) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.NotFound)
+		.Ok(_) => t.Fail("unknown VM DestroyVm must fail")
+	}
+	match backend.CreateVcpu(777u32, 0u32) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.NotFound)
+		.Ok(_) => t.Fail("unknown VM CreateVcpu must fail")
+	}
+	match backend.UnmapMemory(777u32, 0u32) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.NotFound)
+		.Ok(_) => t.Fail("unknown VM UnmapMemory must fail")
+	}
+	match backend.InjectIrq(777u32, 0u32, true) {
+		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.NotFound)
+		.Ok(_) => t.Fail("unknown VM InjectIrq must fail")
+	}
+}
+
+@Test
+fun TestKvmLePtrCodecAndFlagHelpers(t: ^testing.Test) {
+	let buf = ZeroList(16)
+	let sl = buf.AsSlice()
+	fixed (sl) {
+		// SAFETY: sl is pinned by fixed with 16 bytes; all offsets+lengths below stay within 0..16.
+		let p = unsafe { sl.AsPtr() }
+		// SAFETY: offset 0, len 1 is within 16-byte buffer.
+		unsafe {
+			WritePtrLeValue(p, 0, 1u8, 0xABu64)
+		}
+		// SAFETY: offset 0, len 1 is within 16-byte buffer.
+		t.Equal(unsafe { ReadPtrLeValue(p, 0, 1u8) }, 0xABu64)
+		// SAFETY: offset 2, len 2 is within 16-byte buffer.
+		unsafe {
+			WritePtrLeValue(p, 2, 2u8, 0x1234u64)
+		}
+		// SAFETY: offset 2, len 2 is within 16-byte buffer.
+		t.Equal(unsafe { ReadPtrLeValue(p, 2, 2u8) }, 0x1234u64)
+		// SAFETY: offset 4, len 4 is within 16-byte buffer.
+		unsafe {
+			WritePtrLeValue(p, 4, 4u8, 0xDEAD_BEEFu64)
+		}
+		// SAFETY: offset 4, len 4 is within 16-byte buffer.
+		t.Equal(unsafe { ReadPtrLeValue(p, 4, 4u8) }, 0xDEAD_BEEFu64)
+		// SAFETY: offset 8, len 8 is within 16-byte buffer.
+		unsafe {
+			WritePtrLeValue(p, 8, 8u8, 0x0102_0304_0506_0708u64)
+		}
+		// SAFETY: offset 8, len 8 is within 16-byte buffer.
+		t.Equal(unsafe { ReadPtrLeValue(p, 8, 8u8) }, 0x0102_0304_0506_0708u64)
+	}
+
+	// Flag combinations & IsUnsupportedError checks
+	let rwNoDirty = vmm_backend.MemoryRegionFlags{
+		read: true
+		write: true
+		execute: false
+		logDirty: false
+	}
+	t.Equal(EncodeKvmMemFlags(rwNoDirty), 0u32)
+	let roDirty = vmm_backend.MemoryRegionFlags{
+		read: true
+		write: false
+		execute: false
+		logDirty: true
+	}
+	t.Equal(EncodeKvmMemFlags(roDirty), KVM_MEM_LOG_DIRTY_PAGES | KVM_MEM_READONLY)
+	t.Assert(IsUnsupportedError(vmm_backend.NewVmmError(.HypervisorError, "kvm: unsupported: host")))
+	t.Assert(!IsUnsupportedError(vmm_backend.NewVmmError(.InvalidInput, "kvm: unsupported")))
+	t.Assert(!IsUnsupportedError(vmm_backend.NewVmmError(.HypervisorError, "kvm: ioctl failed")))
 }

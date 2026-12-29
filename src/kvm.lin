@@ -57,15 +57,19 @@ fun ResolveKvmSyscallOps(handle: dynload.DynHandle, path: String) -> KvmSyscallO
 	})
 }
 
-fun ToNulBytes(s: String) -> List[U8] {
+fun ToNulBytes(s: String) -> ?List[U8] {
 	let out = List[U8].WithCapacity(s.Len() + 1)
 	var i: I64 = 0
 	for i < s.Len() {
-		out.Push(s.ByteAt(i))
+		let b = s.ByteAt(i)
+		if b == 0u8 {
+			return .None
+		}
+		out.Push(b)
 		i += 1
 	}
 	out.Push(0u8)
-	out
+	.Some(out)
 }
 
 struct KvmMappedSlot {
@@ -214,6 +218,7 @@ def KvmBackend {
 	}
 
 	fun CallIoctl(ops: KvmSyscallOps, fd: I32, req: U64, arg: U64) -> I32 {
+		// SAFETY: ops.ioctlSym is resolved POSIX ioctl; caller validates fd, request code, and arg pointer lifetime.
 		unsafe {
 			ops.ioctlSym.AsFunc[(I32, U64, U64) -> I32]().Call(fd, req, arg)
 		}
@@ -229,14 +234,18 @@ def KvmBackend {
 
 	fun CallClose(ops: KvmSyscallOps, fd: I32) {
 		if fd >= 0i32 {
+			// SAFETY: ops.closeSym is resolved POSIX close and fd is a non-negative file descriptor owned by this backend.
 			_ = unsafe { ops.closeSym.AsFunc[(I32) -> I32]().Call(fd) }
 		}
 	}
 
 	fun CallOneReg(ops: KvmSyscallOps, vcpuFd: I32, ioctlReq: U64, regId: U64, val: U64) -> U64 ! vmm_backend.VmmError {
 		var slot = val
+		// SAFETY: slot stack local remains live for the duration of the synchronous KVM_ONE_REG ioctl below.
 		var req = KvmOneReg{ id: regId; addr: unsafe { &slot as USize as U64 } }
-		_ = try KvmBackend.CheckIoctl(ops, vcpuFd, ioctlReq, unsafe { &req as USize as U64 }, "KVM_ONE_REG")
+		// SAFETY: req stack local is a 16-byte @ReprC KvmOneReg alive for this synchronous ioctl call.
+		let reqAddr = unsafe { &req as USize as U64 }
+		_ = try KvmBackend.CheckIoctl(ops, vcpuFd, ioctlReq, reqAddr, "KVM_ONE_REG")
 		.Ok(slot)
 	}
 
@@ -245,13 +254,9 @@ def KvmBackend {
 		vmFd: I32,
 		var region: KvmUserspaceMemoryRegion,
 	) -> Unit ! vmm_backend.VmmError {
-		_ = try KvmBackend.CheckIoctl(
-			ops,
-			vmFd,
-			KVM_SET_USER_MEMORY_REGION,
-			unsafe { &region as USize as U64 },
-			"KVM_SET_USER_MEMORY_REGION",
-		)
+		// SAFETY: region is a 32-byte @ReprC KvmUserspaceMemoryRegion live for the duration of this synchronous ioctl.
+		let regionAddr = unsafe { &region as USize as U64 }
+		_ = try KvmBackend.CheckIoctl(ops, vmFd, KVM_SET_USER_MEMORY_REGION, regionAddr, "KVM_SET_USER_MEMORY_REGION")
 		.Ok(.())
 	}
 
@@ -281,6 +286,7 @@ def KvmBackend {
 			if !cpu.awaitingIoIn {
 				return .Err(vmm_backend.NewVmmError(.InvalidState, "kvm: vcpu is not awaiting IO in"))
 			}
+			// SAFETY: cpu.runPtr is an active mmap'd kvm_run page and pendingIoOffset+pendingIoSize was bounds-checked against cpu.runSize in RunVcpu.
 			unsafe {
 				WritePtrLeValue(cpu.runPtr, cpu.pendingIoOffset, cpu.pendingIoSize, value)
 			}
@@ -289,6 +295,7 @@ def KvmBackend {
 			if !cpu.awaitingMmioRead {
 				return .Err(vmm_backend.NewVmmError(.InvalidState, "kvm: vcpu is not awaiting MMIO read"))
 			}
+			// SAFETY: cpu.runPtr is an active mmap'd kvm_run page (>= 64 bytes) and pendingMmioSize is validated in 1..=8 at KVM_RUN_OFF_MMIO_DATA (offset 40).
 			unsafe {
 				WritePtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_DATA, cpu.pendingMmioSize, value)
 			}
@@ -317,12 +324,16 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		if config.vcpuCount <= 0i32 || config.vcpuCount > self.config.maxVcpus || config.memoryBytes == 0u64 {
 			return .Err(vmm_backend.NewVmmError(.InvalidInput, "kvm: invalid VM config"))
 		}
+		let devBuf = match ToNulBytes(self.config.devicePath) {
+			.Some(b) => b
+			.None => return .Err(vmm_backend.NewVmmError(.InvalidInput, "kvm: devicePath contains NUL byte"))
+		}
 		let ops = try self.EnsureOps()
-		let devBuf = ToNulBytes(self.config.devicePath)
 		let devSlice = devBuf.AsSlice()
 		let openFn = ops.openSym.AsFunc[(*U8, I32) -> I32]()
 		var kvmFd: I32 = -1i32
 		fixed (devSlice) {
+			// SAFETY: devSlice is a pinned NUL-terminated path passed to resolved POSIX open(2).
 			kvmFd = unsafe {
 				openFn.Call(devSlice.AsPtr(), POSIX_O_RDWR | POSIX_O_CLOEXEC)
 			}
@@ -371,6 +382,7 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		var i: I64 = 0
 		for i < self.vms[idx].vcpus.Len() {
 			let cpu = self.vms[idx].vcpus[i]
+			// SAFETY: cpu.runPtr and cpu.runSize were returned by mmap(2) for this vCPU and are unmapped once during DestroyVm.
 			_ = unsafe {
 				munmapFn.Call(cpu.runPtr as *ffi.CVoid, cpu.runSize as USize)
 			}
@@ -404,6 +416,7 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		let backingSlice = hostBacking.AsSlice()
 		var uaddr: U64 = 0u64
 		fixed (backingSlice) {
+			// SAFETY: backingSlice is pinned by fixed and its backing List is retained in self.vms[idx].slots until unmap/destroy.
 			uaddr = unsafe { backingSlice.AsPtr() as USize as U64 }
 		}
 		var region = KvmUserspaceMemoryRegion{
@@ -460,6 +473,7 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		let vcpuFd = try KvmBackend.CheckIoctl(ops, self.vms[idx].vmFd, KVM_CREATE_VCPU, vcpuId as U64, "KVM_CREATE_VCPU")
 		let sz = self.vms[idx].vcpuMmapSize
 		let mmapFn = ops.mmapSym.AsFunc[(?*ffi.CVoid, USize, I32, I32, I32, I64) -> ?*ffi.CVoid]()
+		// SAFETY: mmapFn is resolved POSIX mmap(2); vcpuFd is a valid KVM vCPU fd and sz >= KVM_RUN_MIN_MMAP_SIZE.
 		let mappedOpt = unsafe {
 			mmapFn.Call(.None, sz as USize, POSIX_PROT_READ | POSIX_PROT_WRITE, POSIX_MAP_SHARED, vcpuFd, 0)
 		}
@@ -495,7 +509,9 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		let fd = self.vms[vmIdx].vcpus[cpuIdx].fd
 		if self.vms[vmIdx].config.arch == .X86_64 {
 			var kregs = VcpuRegsToKvmX86(vmm_backend.VcpuRegs.Zero())
-			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_GET_REGS, unsafe { &kregs as USize as U64 }, "KVM_GET_REGS")
+			// SAFETY: kregs is a 144-byte @ReprC KvmRegsX86 stack local alive for this synchronous KVM_GET_REGS ioctl.
+			let kregsAddr = unsafe { &kregs as USize as U64 }
+			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_GET_REGS, kregsAddr, "KVM_GET_REGS")
 			return .Ok(KvmX86ToVcpuRegs(kregs))
 		}
 		KvmBackend.Arm64RegSync(ops, fd, KVM_GET_ONE_REG, vmm_backend.VcpuRegs.Zero())
@@ -508,7 +524,9 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		let fd = self.vms[vmIdx].vcpus[cpuIdx].fd
 		if self.vms[vmIdx].config.arch == .X86_64 {
 			var kregs = VcpuRegsToKvmX86(regs)
-			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_SET_REGS, unsafe { &kregs as USize as U64 }, "KVM_SET_REGS")
+			// SAFETY: kregs is a 144-byte @ReprC KvmRegsX86 stack local alive for this synchronous KVM_SET_REGS ioctl.
+			let kregsAddr = unsafe { &kregs as USize as U64 }
+			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_SET_REGS, kregsAddr, "KVM_SET_REGS")
 			return .Ok(.())
 		}
 		_ = try KvmBackend.Arm64RegSync(ops, fd, KVM_SET_ONE_REG, regs)
@@ -524,18 +542,27 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		}
 		let ops = try self.EnsureOps()
 		_ = try KvmBackend.CheckIoctl(ops, cpu.fd, KVM_RUN, 0u64, "KVM_RUN")
+		// SAFETY: cpu.runPtr is an active mmap'd kvm_run page of at least KVM_RUN_MIN_MMAP_SIZE (64) bytes; offset 8..12 is exit_reason.
 		let reason = unsafe {
 			ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_EXIT_REASON, 4u8) as U32
 		}
 		if reason == KVM_EXIT_MMIO {
+			// SAFETY: kvm_run mmio.phys_addr at offset 32..40 is within the 64-byte minimum kvm_run mapping.
 			let physAddr = unsafe {
 				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_PHYS_ADDR, 8u8)
 			}
-			let len = unsafe {
-				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_LEN, 4u8) as U8
+			// SAFETY: kvm_run mmio.len at offset 48..52 is within the 64-byte minimum kvm_run mapping.
+			let lenRaw = unsafe { ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_LEN, 4u8) }
+			if lenRaw == 0u64 || lenRaw > 8u64 {
+				return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: KVM_EXIT_MMIO len out of bounds"))
 			}
-			if unsafe { cpu.runPtr[KVM_RUN_OFF_MMIO_IS_WRITE] } != 0u8 {
-				return .Ok(.MmioWrite(physAddr, len, unsafe { ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_DATA, len) }))
+			let len = lenRaw as U8
+			// SAFETY: kvm_run mmio.is_write at offset 52 is within the 64-byte minimum kvm_run mapping.
+			let isWrite = unsafe { cpu.runPtr[KVM_RUN_OFF_MMIO_IS_WRITE] }
+			if isWrite != 0u8 {
+				// SAFETY: kvm_run mmio.data at offset 40..48 with validated len in 1..=8 is within the 64-byte minimum mapping.
+				let val = unsafe { ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_DATA, len) }
+				return .Ok(.MmioWrite(physAddr, len, val))
 			}
 			cpu.awaitingMmioRead = true
 			cpu.pendingMmioSize = len
@@ -543,11 +570,15 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 			return .Ok(.MmioRead(physAddr, len))
 		}
 		if reason == KVM_EXIT_IO {
+			// SAFETY: kvm_run io.direction at offset 32 is within the 64-byte minimum kvm_run mapping.
 			let dir = unsafe { cpu.runPtr[KVM_RUN_OFF_IO_DIR] }
+			// SAFETY: kvm_run io.size at offset 33 is within the 64-byte minimum kvm_run mapping.
 			let size = unsafe { cpu.runPtr[KVM_RUN_OFF_IO_SIZE] }
+			// SAFETY: kvm_run io.port at offset 34..36 is within the 64-byte minimum kvm_run mapping.
 			let port = unsafe {
 				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_IO_PORT, 2u8) as U16
 			}
+			// SAFETY: kvm_run io.data_offset at offset 40..48 is within the 64-byte minimum kvm_run mapping.
 			let dataOff = unsafe {
 				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_IO_DATA_OFFSET, 8u8) as I64
 			}
@@ -555,7 +586,9 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 				return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: KVM_EXIT_IO data_offset out of bounds"))
 			}
 			if dir == KVM_EXIT_IO_OUT {
-				return .Ok(.IoOut(port, size, unsafe { ReadPtrLeValue(cpu.runPtr, dataOff, size) }))
+				// SAFETY: dataOff..dataOff+size was validated above against cpu.runSize on the active kvm_run mapping.
+				let val = unsafe { ReadPtrLeValue(cpu.runPtr, dataOff, size) }
+				return .Ok(.IoOut(port, size, val))
 			}
 			cpu.awaitingIoIn = true
 			cpu.pendingIoOffset = dataOff
@@ -590,7 +623,9 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 		let vmIdx = try self.RequireVm(vmId)
 		let ops = try self.EnsureOps()
 		var irq = KvmIrqLevel{ irq: irqLine; level: if level { 1u32 } else { 0u32 } }
-		_ = try KvmBackend.CheckIoctl(ops, self.vms[vmIdx].vmFd, KVM_IRQ_LINE, unsafe { &irq as USize as U64 }, "KVM_IRQ_LINE")
+		// SAFETY: irq is an 8-byte @ReprC KvmIrqLevel stack local alive for this synchronous KVM_IRQ_LINE ioctl.
+		let irqAddr = unsafe { &irq as USize as U64 }
+		_ = try KvmBackend.CheckIoctl(ops, self.vms[vmIdx].vmFd, KVM_IRQ_LINE, irqAddr, "KVM_IRQ_LINE")
 		var vm = self.vms[vmIdx]
 		vm.irqInjectCount += 1u64
 		self.vms[vmIdx] = vm

@@ -3,7 +3,7 @@
 
 import vmm.backend as vmm_backend
 
-pub const VERSION: String = "0.1.0"
+pub const VERSION: String = "0.1.1"
 pub const DEFAULT_KVM_DEVICE_PATH: String = "/dev/kvm"
 pub const KVM_LIB_ENV: String = "LIN_KVM_LIB"
 pub const KVM_API_VERSION: I32 = 12i32
@@ -173,6 +173,7 @@ pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
 	let n = if len > 8u8 { 8 } else { len as I64 }
 	var i: I64 = 0
 	for i < n {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+n] is readable and in bounds.
 		let b = unsafe { base[offset + i] } as U64
 		out = out | (b << ((i * 8) as U64))
 		i += 1
@@ -185,6 +186,7 @@ pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64) {
 	let n = if len > 8u8 { 8 } else { len as I64 }
 	var i: I64 = 0
 	for i < n {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+n] is writable and in bounds.
 		unsafe {
 			base[offset + i] = ((value >> ((i * 8) as U64)) & 0xFFu64) as U8
 		}

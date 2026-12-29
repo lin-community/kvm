@@ -1,0 +1,107 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `kvm`
+Linux `/dev/kvm` ioctl hypervisor backend implementing `vmm.backend.HypervisorBackend`
+- `pub struct KvmConfig { pub libraryPath: String pub devicePath: String pub envVar: String pub maxVcpus: I32 }` — Configuration controlling how `KvmBackend` opens `/dev/kvm` and resolves syscall symbols.
+- `pub fun KvmConfig.Default() -> KvmConfig`
+- `pub fun KvmConfig.WithLibraryPath(libraryPath: String, devicePath: String) -> KvmConfig`
+- `pub struct KvmSyscallOps { pub openSym: dynload.DynSymbol pub closeSym: dynload.DynSymbol pub ioctlSym: dynload.DynSymbol pub mmapSym: dynload.DynSymbol pub munmapSym: dynload.DynSymbol }` — Resolved scalar/pointer-only POSIX syscall symbols (`open`/`close`/`ioctl`/`mmap`/`munmap`).
+- `pub fun IsHostSupported() -> Bool` — Returns `true` when compiled for Linux (`BuildTarget.OS == .Linux`).
+- `pub struct KvmBackend { /* private fields */ }` — Dynamic Linux `/dev/kvm` implementation of `vmm.backend.HypervisorBackend`.
+- `pub fun KvmBackend.New() -> KvmBackend`
+- `pub fun KvmBackend.WithConfig(config: KvmConfig) -> KvmBackend`
+- `pub fun KvmBackend.NewWithLibraryPath(libraryPath: String, devicePath: String) -> KvmBackend`
+- `pub fun KvmBackend.IsLibraryLoaded(self) -> Bool`
+- `pub fun KvmBackend.LoadedLibraryPath(self) -> String`
+- `pub fun KvmBackend.ApiVersion(self) -> I32`
+- `pub fun KvmBackend.VcpuMmapSize(self) -> I64`
+- `pub fun KvmBackend.IrqInjectCount(self, vmId: U32) -> U64`
+- `pub fun KvmBackend.Capabilities(self) -> vmm_backend.BackendCapabilities`
+- `pub fun KvmBackend.CreateVm(var self, config: vmm_backend.VmConfig) -> Result[U32,vmm_backend.VmmError]`
+- `pub fun KvmBackend.DestroyVm(var self, vmId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.MapMemory(var self, vmId: U32, mapping: vmm_backend.GuestMemMapping, hostBacking: List[U8]) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.UnmapMemory(var self, vmId: U32, slotId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CreateVcpu(var self, vmId: U32, vcpuId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.GetRegs(self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuRegs,vmm_backend.VmmError]`
+- `pub fun KvmBackend.SetRegs(var self, vmId: U32, vcpuId: U32, regs: vmm_backend.VcpuRegs) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.RunVcpu(var self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuExit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CompleteMmioRead(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CompleteIoIn(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.InjectIrq(var self, vmId: U32, irqLine: U32, level: Bool) -> Result[Unit,vmm_backend.VmmError]`
+- `pub const VERSION: String`
+- `pub const DEFAULT_KVM_DEVICE_PATH: String`
+- `pub const KVM_LIB_ENV: String`
+- `pub const KVM_API_VERSION: I32`
+- `pub const KVM_GET_API_VERSION: U64`
+- `pub const KVM_CREATE_VM: U64`
+- `pub const KVM_CHECK_EXTENSION: U64`
+- `pub const KVM_GET_VCPU_MMAP_SIZE: U64`
+- `pub const KVM_GET_DIRTY_LOG: U64`
+- `pub const KVM_SET_USER_MEMORY_REGION: U64`
+- `pub const KVM_CREATE_VCPU: U64`
+- `pub const KVM_CREATE_IRQCHIP: U64`
+- `pub const KVM_IRQ_LINE: U64`
+- `pub const KVM_RUN: U64`
+- `pub const KVM_GET_REGS: U64`
+- `pub const KVM_SET_REGS: U64`
+- `pub const KVM_GET_ONE_REG: U64`
+- `pub const KVM_SET_ONE_REG: U64`
+- `pub const KVM_ARM_VCPU_INIT: U64`
+- `pub const KVM_MEM_LOG_DIRTY_PAGES: U32`
+- `pub const KVM_MEM_READONLY: U32`
+- `pub const KVM_EXIT_UNKNOWN: U32`
+- `pub const KVM_EXIT_EXCEPTION: U32`
+- `pub const KVM_EXIT_IO: U32`
+- `pub const KVM_EXIT_HLT: U32`
+- `pub const KVM_EXIT_MMIO: U32`
+- `pub const KVM_EXIT_IRQ_WINDOW_OPEN: U32`
+- `pub const KVM_EXIT_SHUTDOWN: U32`
+- `pub const KVM_EXIT_INTR: U32`
+- `pub const KVM_EXIT_SYSTEM_EVENT: U32`
+- `pub const KVM_EXIT_IO_IN: U8`
+- `pub const KVM_EXIT_IO_OUT: U8`
+- `pub const KVM_RUN_OFF_EXIT_REASON: I64`
+- `pub const KVM_RUN_OFF_UNION: I64`
+- `pub const KVM_RUN_OFF_IO_DIR: I64`
+- `pub const KVM_RUN_OFF_IO_SIZE: I64`
+- `pub const KVM_RUN_OFF_IO_PORT: I64`
+- `pub const KVM_RUN_OFF_IO_DATA_OFFSET: I64`
+- `pub const KVM_RUN_OFF_MMIO_PHYS_ADDR: I64`
+- `pub const KVM_RUN_OFF_MMIO_DATA: I64`
+- `pub const KVM_RUN_OFF_MMIO_LEN: I64`
+- `pub const KVM_RUN_OFF_MMIO_IS_WRITE: I64`
+- `pub const KVM_RUN_MIN_MMAP_SIZE: I64`
+- `pub const KVM_REG_ARM64_CORE_BASE: U64`
+- `pub const KVM_REG_ARM64_SP: U64`
+- `pub const KVM_REG_ARM64_PC: U64`
+- `pub const KVM_REG_ARM64_PSTATE: U64`
+- `pub const POSIX_O_RDWR: I32`
+- `pub const POSIX_O_CLOEXEC: I32`
+- `pub const POSIX_PROT_READ: I32`
+- `pub const POSIX_PROT_WRITE: I32`
+- `pub const POSIX_MAP_SHARED: I32`
+- `pub struct KvmUserspaceMemoryRegion { pub slot: U32 pub flags: U32 pub guestPhysAddr: U64 pub memorySize: U64 pub userspaceAddr: U64 }` — Exact Linux `struct kvm_userspace_memory_region` layout (32 bytes).
+- `pub struct KvmIrqLevel { pub irq: U32 pub level: U32 }` — Exact Linux `struct kvm_irq_level` layout (8 bytes).
+- `pub struct KvmRegsX86 { pub rax: U64 pub rbx: U64 pub rcx: U64 pub rdx: U64 pub rsi: U64 pub rdi: U64 pub rsp: U64 pub rbp: U64 pub r8: U64 pub r9: U64 pub r10: U64 pub r11: U64 pub r12: U64 pub r13: U64 pub r14: U64 pub r15: U64 pub rip: U64 pub rflags: U64 }` — Exact Linux x86_64 `struct kvm_regs` layout (144 bytes = 0x90).
+- `pub struct KvmOneReg { pub id: U64 pub addr: U64 }` — Exact Linux aarch64 `struct kvm_one_reg` layout (16 bytes = 0x10).
+- `pub fun EncodeKvmMemFlags(flags: vmm_backend.MemoryRegionFlags) -> U32` — Encodes `vmm.backend.MemoryRegionFlags` into Linux KVM memory region flags.
+- `pub fun Arm64GprRegId(idx: I64) -> U64` — Returns the ARM64 `KVM_GET_ONE_REG` ID for general-purpose register `x0..x30`.
+- `pub fun VcpuRegsToKvmX86(regs: vmm_backend.VcpuRegs) -> KvmRegsX86` — Converts portable `VcpuRegs` into Linux x86_64 `KvmRegsX86`.
+- `pub fun KvmX86ToVcpuRegs(k: KvmRegsX86) -> vmm_backend.VcpuRegs` — Converts Linux x86_64 `KvmRegsX86` into portable `VcpuRegs`.
+- `pub fun IsUnsupportedError(err: vmm_backend.VmmError) -> Bool` — Returns `true` when `err` represents an unsupported host OS or unavailable `/dev/kvm`.
+- `pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64` — Reads up to 8 little-endian bytes (`len` in `1..8`) from raw `base + offset`.
+- `pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64)` — Writes up to 8 little-endian bytes (`len` in `1..8`) into raw `base + offset`.
+

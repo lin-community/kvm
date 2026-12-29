@@ -1,16 +1,16 @@
 [package]
 name = "kvm"
-version = "0.1.0"
+version = "0.1.1"
 lin = ">=0.22.0-rc.1"
 entry = "src"
-description = "Linux /dev/kvm ioctl hypervisor backend implementing vmm.backend.HypervisorBackend via dynload 0.1.5 with exact x86_64/aarch64 UAPI ioctl numbers and kvm_run ABI layouts."
-description_zh = "基于 dynload 0.1.5 实现 vmm.backend.HypervisorBackend 契约的 Linux /dev/kvm ioctl 虚拟化后端，提供精确的 x86_64/aarch64 UAPI ioctl 编号与 kvm_run 内存布局。"
+description = "Linux /dev/kvm ioctl hypervisor backend implementing vmm.backend.HypervisorBackend via dynload with exact x86_64/aarch64 UAPI ioctl numbers and kvm_run ABI layouts."
+description_zh = "基于 dynload 实现 vmm.backend.HypervisorBackend 契约的 Linux /dev/kvm ioctl 虚拟化后端，提供精确的 x86_64/aarch64 UAPI ioctl 编号与 kvm_run 内存布局。"
 license = "Apache-2.0"
 
 [dependencies]
 vmm = { pkg = "lin-community/vmm", version = "^0.1.0" }
-dynload = { pkg = "lin-community/dynload", version = "^0.1.5" }
+dynload = { pkg = "lin-community/dynload", version = ">=0.1.7" }
 
 [dev-dependencies]
-fs_bare = { pkg = "lin-community/fs-bare", version = "^0.1.0" }
-net_bare = { pkg = "lin-community/net-bare", version = "^0.1.0" }
+fs_bare = { pkg = "lin-community/fs-bare", version = ">=0.1.0" }
+net_bare = { pkg = "lin-community/net-bare", version = ">=0.1.0" }
