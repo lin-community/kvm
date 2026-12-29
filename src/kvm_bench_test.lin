@@ -1,0 +1,28 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import vmm.backend as vmm_backend
+
+@Bench
+fun BenchKvmX86RegsRoundTrip(b: ^testing.Bench) {
+	var regs = vmm_backend.VcpuRegs.Zero()
+	regs.pc = 0x1000_1000u64
+	regs.sp = 0x1000_F000u64
+	regs.flags = 0x202u64
+	regs.gpr[0] = 0x1122_3344u64
+	regs.gpr[15] = 0x5566_7788u64
+	b.Iter { =>
+		let k = VcpuRegsToKvmX86(regs)
+		let back = KvmX86ToVcpuRegs(k)
+		b.Keep(back.pc + back.gpr[15])
+	}
+}
+
+@Bench
+fun BenchKvmEncodeMemoryFlags(b: ^testing.Bench) {
+	let rwx = vmm_backend.MemoryRegionFlags.ReadWriteExec()
+	let ro = vmm_backend.MemoryRegionFlags.ReadOnly()
+	b.Iter { =>
+		b.Keep((EncodeKvmMemFlags(rwx) + EncodeKvmMemFlags(ro)) as U64)
+	}
+}

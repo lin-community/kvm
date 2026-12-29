@@ -1,0 +1,193 @@
+//! Linux `/dev/kvm` UAPI ioctl constants, `@ReprC` ABI structs, exact `kvm_run` shared-page
+//! byte offsets, and `x86_64` / `aarch64` register translation helpers.
+
+import vmm.backend as vmm_backend
+
+pub const VERSION: String = "0.1.0"
+pub const DEFAULT_KVM_DEVICE_PATH: String = "/dev/kvm"
+pub const KVM_LIB_ENV: String = "LIN_KVM_LIB"
+pub const KVM_API_VERSION: I32 = 12i32
+
+// Exact Linux `/dev/kvm` ioctl request codes (KVMIO = 0xAE)
+pub const KVM_GET_API_VERSION: U64 = 0xAE00u64
+pub const KVM_CREATE_VM: U64 = 0xAE01u64
+pub const KVM_CHECK_EXTENSION: U64 = 0xAE03u64
+pub const KVM_GET_VCPU_MMAP_SIZE: U64 = 0xAE04u64
+pub const KVM_GET_DIRTY_LOG: U64 = 0x4010AE42u64
+pub const KVM_SET_USER_MEMORY_REGION: U64 = 0x4020AE46u64
+pub const KVM_CREATE_VCPU: U64 = 0xAE41u64
+pub const KVM_CREATE_IRQCHIP: U64 = 0xAE60u64
+pub const KVM_IRQ_LINE: U64 = 0x4008AE61u64
+pub const KVM_RUN: U64 = 0xAE80u64
+pub const KVM_GET_REGS: U64 = 0x8090AE81u64
+pub const KVM_SET_REGS: U64 = 0x4090AE82u64
+pub const KVM_GET_ONE_REG: U64 = 0x4010AEABu64
+pub const KVM_SET_ONE_REG: U64 = 0x4010AEACu64
+pub const KVM_ARM_VCPU_INIT: U64 = 0x4020AEAEu64
+
+pub const KVM_MEM_LOG_DIRTY_PAGES: U32 = 1u32
+pub const KVM_MEM_READONLY: U32 = 2u32
+pub const KVM_EXIT_UNKNOWN: U32 = 0u32
+pub const KVM_EXIT_EXCEPTION: U32 = 1u32
+pub const KVM_EXIT_IO: U32 = 2u32
+pub const KVM_EXIT_HLT: U32 = 5u32
+pub const KVM_EXIT_MMIO: U32 = 6u32
+pub const KVM_EXIT_IRQ_WINDOW_OPEN: U32 = 7u32
+pub const KVM_EXIT_SHUTDOWN: U32 = 8u32
+pub const KVM_EXIT_INTR: U32 = 10u32
+pub const KVM_EXIT_SYSTEM_EVENT: U32 = 24u32
+pub const KVM_EXIT_IO_IN: U8 = 0u8
+pub const KVM_EXIT_IO_OUT: U8 = 1u8
+// Exact byte offsets inside Linux `struct kvm_run`
+pub const KVM_RUN_OFF_EXIT_REASON: I64 = 8
+pub const KVM_RUN_OFF_UNION: I64 = 32
+pub const KVM_RUN_OFF_IO_DIR: I64 = 32
+pub const KVM_RUN_OFF_IO_SIZE: I64 = 33
+pub const KVM_RUN_OFF_IO_PORT: I64 = 34
+pub const KVM_RUN_OFF_IO_DATA_OFFSET: I64 = 40
+pub const KVM_RUN_OFF_MMIO_PHYS_ADDR: I64 = 32
+pub const KVM_RUN_OFF_MMIO_DATA: I64 = 40
+pub const KVM_RUN_OFF_MMIO_LEN: I64 = 48
+pub const KVM_RUN_OFF_MMIO_IS_WRITE: I64 = 52
+pub const KVM_RUN_MIN_MMAP_SIZE: I64 = 64
+// ARM64 `KVM_GET_ONE_REG` / `KVM_SET_ONE_REG` core register IDs & POSIX flags
+pub const KVM_REG_ARM64_CORE_BASE: U64 = 0x6030_0000_0010_0000u64
+pub const KVM_REG_ARM64_SP: U64 = 0x6030_0000_0010_003Eu64
+pub const KVM_REG_ARM64_PC: U64 = 0x6030_0000_0010_0040u64
+pub const KVM_REG_ARM64_PSTATE: U64 = 0x6030_0000_0010_0042u64
+pub const POSIX_O_RDWR: I32 = 2i32
+pub const POSIX_O_CLOEXEC: I32 = 0x80000i32
+pub const POSIX_PROT_READ: I32 = 1i32
+pub const POSIX_PROT_WRITE: I32 = 2i32
+pub const POSIX_MAP_SHARED: I32 = 1i32
+
+/// Exact Linux `struct kvm_userspace_memory_region` layout (32 bytes).
+@ReprC
+pub struct KvmUserspaceMemoryRegion {
+	pub slot: U32
+	pub flags: U32
+	pub guestPhysAddr: U64
+	pub memorySize: U64
+	pub userspaceAddr: U64
+}
+
+/// Exact Linux `struct kvm_irq_level` layout (8 bytes).
+@ReprC
+pub struct KvmIrqLevel {
+	pub irq: U32
+	pub level: U32
+}
+
+/// Exact Linux x86_64 `struct kvm_regs` layout (144 bytes = 0x90).
+@ReprC
+pub struct KvmRegsX86 {
+	pub rax: U64
+	pub rbx: U64
+	pub rcx: U64
+	pub rdx: U64
+	pub rsi: U64
+	pub rdi: U64
+	pub rsp: U64
+	pub rbp: U64
+	pub r8: U64
+	pub r9: U64
+	pub r10: U64
+	pub r11: U64
+	pub r12: U64
+	pub r13: U64
+	pub r14: U64
+	pub r15: U64
+	pub rip: U64
+	pub rflags: U64
+}
+
+/// Exact Linux aarch64 `struct kvm_one_reg` layout (16 bytes = 0x10).
+@ReprC
+pub struct KvmOneReg {
+	pub id: U64
+	pub addr: U64
+}
+
+/// Encodes `vmm.backend.MemoryRegionFlags` into Linux KVM memory region flags.
+pub fun EncodeKvmMemFlags(flags: vmm_backend.MemoryRegionFlags) -> U32 {
+	var out: U32 = 0u32
+	if flags.logDirty {
+		out = out | KVM_MEM_LOG_DIRTY_PAGES
+	}
+	if !flags.write {
+		out = out | KVM_MEM_READONLY
+	}
+	out
+}
+
+/// Returns the ARM64 `KVM_GET_ONE_REG` ID for general-purpose register `x0..x30`.
+pub fun Arm64GprRegId(idx: I64) -> U64 {
+	KVM_REG_ARM64_CORE_BASE + idx as U64 * 2u64
+}
+
+/// Converts portable `VcpuRegs` into Linux x86_64 `KvmRegsX86`.
+pub fun VcpuRegsToKvmX86(regs: vmm_backend.VcpuRegs) -> KvmRegsX86 {
+	KvmRegsX86{
+		rax: regs.gpr[0]
+		rcx: regs.gpr[1]
+		rdx: regs.gpr[2]
+		rbx: regs.gpr[3]
+		rsp: regs.sp
+		rbp: regs.gpr[5]
+		rsi: regs.gpr[6]
+		rdi: regs.gpr[7]
+		r8: regs.gpr[8]
+		r9: regs.gpr[9]
+		r10: regs.gpr[10]
+		r11: regs.gpr[11]
+		r12: regs.gpr[12]
+		r13: regs.gpr[13]
+		r14: regs.gpr[14]
+		r15: regs.gpr[15]
+		rip: regs.pc
+		rflags: regs.flags
+	}
+}
+
+/// Converts Linux x86_64 `KvmRegsX86` into portable `VcpuRegs`.
+pub fun KvmX86ToVcpuRegs(k: KvmRegsX86) -> vmm_backend.VcpuRegs {
+	vmm_backend.VcpuRegs{
+		pc: k.rip
+		sp: k.rsp
+		flags: k.rflags
+		gpr: [
+			k.rax, k.rcx, k.rdx, k.rbx, k.rsp, k.rbp, k.rsi, k.rdi, k.r8, k.r9, k.r10, k.r11, k.r12,
+			k.r13, k.r14, k.r15,
+		]
+	}
+}
+
+/// Returns `true` when `err` represents an unsupported host OS or unavailable `/dev/kvm`.
+pub fun IsUnsupportedError(err: vmm_backend.VmmError) -> Bool {
+	err.kind == .HypervisorError && err.message.Contains("unsupported")
+}
+
+/// Reads up to 8 little-endian bytes (`len` in `1..8`) from raw `base + offset`.
+pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
+	var out: U64 = 0u64
+	let n = if len > 8u8 { 8 } else { len as I64 }
+	var i: I64 = 0
+	for i < n {
+		let b = unsafe { base[offset + i] } as U64
+		out = out | (b << ((i * 8) as U64))
+		i += 1
+	}
+	out
+}
+
+/// Writes up to 8 little-endian bytes (`len` in `1..8`) into raw `base + offset`.
+pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64) {
+	let n = if len > 8u8 { 8 } else { len as I64 }
+	var i: I64 = 0
+	for i < n {
+		unsafe {
+			base[offset + i] = ((value >> ((i * 8) as U64)) & 0xFFu64) as U8
+		}
+		i += 1
+	}
+}

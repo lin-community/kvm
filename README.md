@@ -1,0 +1,54 @@
+# kvm
+
+English | [简体中文](README.zh-CN.md)
+
+Linux `/dev/kvm` ioctl hypervisor backend implementing the frozen `vmm.backend.HypervisorBackend` DIP contract via `dynload 0.1.5` runtime syscall bridging (`open`/`close`/`ioctl`/`mmap`/`munmap`). Requires Lin `>=0.22.0`.
+
+## Features
+
+- **Strict DIP Implementation**: `KvmBackend` directly implements `vmm.backend.HypervisorBackend` (`vmm = "^0.1.0"`) so `vmm.machine.MicroVm` runs seamlessly on Linux KVM.
+- **Exact Linux Kernel UAPI Constants & Layouts**:
+  - System/VM/vCPU ioctls: `KVM_GET_API_VERSION (0xAE00)`, `KVM_CREATE_VM (0xAE01)`, `KVM_GET_VCPU_MMAP_SIZE (0xAE04)`, `KVM_SET_USER_MEMORY_REGION (0x4020AE46)`, `KVM_CREATE_VCPU (0xAE41)`, `KVM_CREATE_IRQCHIP (0xAE60)`, `KVM_IRQ_LINE (0x4008AE61)`, `KVM_RUN (0xAE80)`, `KVM_GET_REGS (0x8090AE81)`, `KVM_SET_REGS (0x4090AE82)`, `KVM_GET_ONE_REG (0x4010AEAB)`, `KVM_SET_ONE_REG (0x4010AEAC)`.
+  - Exact `@ReprC` binary structs (`KvmUserspaceMemoryRegion` 32 B, `KvmIrqLevel` 8 B, `KvmRegsX86` 144 B, `KvmOneReg` 16 B) always passed by pointer across FFI, plus exact `kvm_run` shared-page byte offsets for `KVM_EXIT_MMIO`, `KVM_EXIT_IO`, `KVM_EXIT_HLT`, `KVM_EXIT_SHUTDOWN`, `KVM_EXIT_IRQ_WINDOW_OPEN`, and `KVM_EXIT_INTR`.
+- **Portable Dynamic Bridge (`dynload 0.1.5`)**: Resolves `open`/`close`/`ioctl`/`mmap`/`munmap` from `libc` (or a configurable mock `.dylib`/`.so` via `KvmBackend.NewWithLibraryPath` / `LIN_KVM_LIB`), returning graceful unsupported errors (`IsUnsupportedError(err) == true`) on non-Linux hosts or when `/dev/kvm` is unavailable.
+- **Real `clang` Mock-KVM E2E Verified**: Self-contained test suite compiles a mock KVM shared library with `clang -O2 -Wall -Wextra -Werror -shared`, verifies exact ioctl request codes and `kvm_userspace_memory_region` layout on the C side, and executes a complete `vmm.machine.MicroVm` lifecycle (map -> vCPU -> MMIO/IO -> IRQ -> Hlt -> unmap -> destroy) plus `aarch64` `KVM_GET_ONE_REG`/`KVM_SET_ONE_REG`.
+
+## Usage
+
+```toml
+[dependencies]
+kvm = { pkg = "lin-community/kvm", version = "^0.1.0" }
+vmm = { pkg = "lin-community/vmm", version = "^0.1.0" }
+```
+
+```lin
+import kvm
+import vmm.backend as vmm_backend
+
+fun OpenKvmVm() -> U32 ! vmm_backend.VmmError {
+	var backend = kvm.KvmBackend.New()
+	let cfg = vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, 64u64 * 1024u64 * 1024u64)
+	backend.CreateVm(cfg)
+}
+```
+
+## Benchmarks
+
+Measured with `lin bench --samples 3 --time 150ms .` on `aarch64-macos` (`lin 0.22.0-dev`):
+
+| Benchmark | Median | Mean | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchKvmX86RegsRoundTrip` | `55.5 ns` | `55.7 ns` | `0 B` | `0` |
+| `BenchKvmEncodeMemoryFlags` | `5.1 ns` | `5.0 ns` | `0 B` | `0` |
+
+## Cross-Target Verification
+
+Passes `lin check --deny-warnings` (`0` warnings) across:
+- `native --include-tests`
+- `--target x86_64-linux`
+- `--target aarch64-linux`
+- `--target x86_64-windows`
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
