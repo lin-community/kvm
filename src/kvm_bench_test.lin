@@ -26,3 +26,39 @@ fun BenchKvmEncodeMemoryFlags(b: ^testing.Bench) {
 		b.Keep((EncodeKvmMemFlags(rwx) + EncodeKvmMemFlags(ro)) as U64)
 	}
 }
+
+@Bench
+fun BenchKvmRunMmioDecodeAndComplete(b: ^testing.Bench) {
+	let runPage: Array[U8, 64] = Array.Zero()
+	let sl = runPage.AsSlice()
+	fixed (sl) {
+		// SAFETY: sl is pinned for the duration of this benchmark with 64 bytes (>= KVM_RUN_MIN_MMAP_SIZE).
+		let ptr = unsafe { sl.AsPtr() }
+		// SAFETY: offsets 8 (4B), 32 (8B), 48 (4B), 52 (1B) are within the 64-byte pinned runPage.
+		unsafe {
+			WritePtrLeValue(ptr, KVM_RUN_OFF_EXIT_REASON, 4u8, KVM_EXIT_MMIO as U64)
+			WritePtrLeValue(ptr, KVM_RUN_OFF_MMIO_PHYS_ADDR, 8u8, 0x0A00_0000u64)
+			WritePtrLeValue(ptr, KVM_RUN_OFF_MMIO_LEN, 4u8, 4u64)
+			ptr[KVM_RUN_OFF_MMIO_IS_WRITE] = 0u8
+		}
+		b.Iter { =>
+			let reason = unsafe {
+				// SAFETY: all offsets and lengths (4B/8B/4B) stay within the 64-byte pinned runPage.
+				ReadPtrLeValue(ptr, KVM_RUN_OFF_EXIT_REASON, 4u8)
+			}
+			let phys = unsafe {
+				// SAFETY: phys_addr offset 32 len 8 stays within the 64-byte pinned runPage.
+				ReadPtrLeValue(ptr, KVM_RUN_OFF_MMIO_PHYS_ADDR, 8u8)
+			}
+			let len = unsafe {
+				// SAFETY: len offset 48 len 4 stays within the 64-byte pinned runPage.
+				ReadPtrLeValue(ptr, KVM_RUN_OFF_MMIO_LEN, 4u8) as U8
+			}
+			unsafe {
+				// SAFETY: data offset 40 len 4 stays within the 64-byte pinned runPage.
+				WritePtrLeValue(ptr, KVM_RUN_OFF_MMIO_DATA, len, 0x7472_6976u64)
+			}
+			b.Keep(reason + phys + len as U64)
+		}
+	}
+}

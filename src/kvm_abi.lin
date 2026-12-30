@@ -3,7 +3,7 @@
 
 import vmm.backend as vmm_backend
 
-pub const VERSION: String = "0.1.1"
+pub const VERSION: String = "0.1.2"
 pub const DEFAULT_KVM_DEVICE_PATH: String = "/dev/kvm"
 pub const KVM_LIB_ENV: String = "LIN_KVM_LIB"
 pub const KVM_API_VERSION: I32 = 12i32
@@ -109,6 +109,8 @@ pub struct KvmOneReg {
 }
 
 /// Encodes `vmm.backend.MemoryRegionFlags` into Linux KVM memory region flags.
+@Inline
+@NoGC
 pub fun EncodeKvmMemFlags(flags: vmm_backend.MemoryRegionFlags) -> U32 {
 	var out: U32 = 0u32
 	if flags.logDirty {
@@ -121,11 +123,15 @@ pub fun EncodeKvmMemFlags(flags: vmm_backend.MemoryRegionFlags) -> U32 {
 }
 
 /// Returns the ARM64 `KVM_GET_ONE_REG` ID for general-purpose register `x0..x30`.
+@Inline
+@NoGC
 pub fun Arm64GprRegId(idx: I64) -> U64 {
-	KVM_REG_ARM64_CORE_BASE + idx as U64 * 2u64
+	KVM_REG_ARM64_CORE_BASE + ((idx as U64) << 1u64)
 }
 
 /// Converts portable `VcpuRegs` into Linux x86_64 `KvmRegsX86`.
+@Inline
+@NoGC
 pub fun VcpuRegsToKvmX86(regs: vmm_backend.VcpuRegs) -> KvmRegsX86 {
 	KvmRegsX86{
 		rax: regs.gpr[0]
@@ -150,6 +156,8 @@ pub fun VcpuRegsToKvmX86(regs: vmm_backend.VcpuRegs) -> KvmRegsX86 {
 }
 
 /// Converts Linux x86_64 `KvmRegsX86` into portable `VcpuRegs`.
+@Inline
+@NoGC
 pub fun KvmX86ToVcpuRegs(k: KvmRegsX86) -> vmm_backend.VcpuRegs {
 	vmm_backend.VcpuRegs{
 		pc: k.rip
@@ -168,7 +176,35 @@ pub fun IsUnsupportedError(err: vmm_backend.VmmError) -> Bool {
 }
 
 /// Reads up to 8 little-endian bytes (`len` in `1..8`) from raw `base + offset`.
+@Inline
+@NoGC
 pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
+	if len == 4u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+4] is readable and in bounds.
+		return unsafe {
+			(base[offset] as U64) | ((base[offset + 1] as U64) << 8u64) |
+				((base[offset + 2] as U64) << 16u64) | ((base[offset + 3] as U64) << 24u64)
+		}
+	}
+	if len == 8u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+8] is readable and in bounds.
+		return unsafe {
+			(base[offset] as U64) | ((base[offset + 1] as U64) << 8u64) |
+				((base[offset + 2] as U64) << 16u64) | ((base[offset + 3] as U64) << 24u64) |
+				((base[offset + 4] as U64) << 32u64) | ((base[offset + 5] as U64) << 40u64) |
+				((base[offset + 6] as U64) << 48u64) | ((base[offset + 7] as U64) << 56u64)
+		}
+	}
+	if len == 1u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset] is readable and in bounds.
+		return unsafe { base[offset] as U64 }
+	}
+	if len == 2u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+2] is readable and in bounds.
+		return unsafe {
+			(base[offset] as U64) | ((base[offset + 1] as U64) << 8u64)
+		}
+	}
 	var out: U64 = 0u64
 	let n = if len > 8u8 { 8 } else { len as I64 }
 	var i: I64 = 0
@@ -182,7 +218,48 @@ pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
 }
 
 /// Writes up to 8 little-endian bytes (`len` in `1..8`) into raw `base + offset`.
+@Inline
+@NoGC
 pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64) {
+	if len == 4u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+4] is writable and in bounds.
+		unsafe {
+			base[offset] = (value & 0xFFu64) as U8
+			base[offset + 1] = ((value >> 8u64) & 0xFFu64) as U8
+			base[offset + 2] = ((value >> 16u64) & 0xFFu64) as U8
+			base[offset + 3] = ((value >> 24u64) & 0xFFu64) as U8
+		}
+		return
+	}
+	if len == 8u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+8] is writable and in bounds.
+		unsafe {
+			base[offset] = (value & 0xFFu64) as U8
+			base[offset + 1] = ((value >> 8u64) & 0xFFu64) as U8
+			base[offset + 2] = ((value >> 16u64) & 0xFFu64) as U8
+			base[offset + 3] = ((value >> 24u64) & 0xFFu64) as U8
+			base[offset + 4] = ((value >> 32u64) & 0xFFu64) as U8
+			base[offset + 5] = ((value >> 40u64) & 0xFFu64) as U8
+			base[offset + 6] = ((value >> 48u64) & 0xFFu64) as U8
+			base[offset + 7] = ((value >> 56u64) & 0xFFu64) as U8
+		}
+		return
+	}
+	if len == 1u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset] is writable and in bounds.
+		unsafe {
+			base[offset] = (value & 0xFFu64) as U8
+		}
+		return
+	}
+	if len == 2u8 {
+		// SAFETY: caller upholds unsafe function contract that base[offset..offset+2] is writable and in bounds.
+		unsafe {
+			base[offset] = (value & 0xFFu64) as U8
+			base[offset + 1] = ((value >> 8u64) & 0xFFu64) as U8
+		}
+		return
+	}
 	let n = if len > 8u8 { 8 } else { len as I64 }
 	var i: I64 = 0
 	for i < n {

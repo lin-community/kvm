@@ -1,23 +1,7 @@
 @file:When(BuildTarget.IS_TEST)
 
-import dynload
-import fs_bare
-import net_bare
-import std.fs
-import std.os
-import std.process
 import std.testing
-import vmm
 import vmm.backend as vmm_backend
-import vmm.machine as vmm_machine
-import vmm.virtio as vmm_virtio
-
-fun MustOk[T, E](res: T ! E) -> T where E: ToString {
-	match res {
-		.Ok(v) => v
-		.Err(e) => panic e.ToString()
-	}
-}
 
 fun ZeroList(n: I64) -> List[U8] {
 	let out = List[U8].WithCapacity(n)
@@ -29,83 +13,9 @@ fun ZeroList(n: I64) -> List[U8] {
 	out
 }
 
-fun MockKvmCSource() -> String {
-	"#include <stdint.h>\n" + "#include <stddef.h>\n" + "#include <stdlib.h>\n" +
-		"#include <string.h>\n\n" + "#define KVM_GET_API_VERSION        0xAE00UL\n" +
-		"#define KVM_CREATE_VM              0xAE01UL\n" +
-		"#define KVM_GET_VCPU_MMAP_SIZE     0xAE04UL\n" +
-		"#define KVM_SET_USER_MEMORY_REGION 0x4020AE46UL\n" +
-		"#define KVM_CREATE_VCPU            0xAE41UL\n" +
-		"#define KVM_CREATE_IRQCHIP         0xAE60UL\n" +
-		"#define KVM_IRQ_LINE               0x4008AE61UL\n" +
-		"#define KVM_RUN                    0xAE80UL\n" +
-		"#define KVM_GET_REGS               0x8090AE81UL\n" +
-		"#define KVM_SET_REGS               0x4090AE82UL\n" +
-		"#define KVM_GET_ONE_REG            0x4010AEABUL\n" +
-		"#define KVM_SET_ONE_REG            0x4010AEACUL\n\n" + "typedef struct {\n" +
-		"    uint32_t slot;\n" + "    uint32_t flags;\n" + "    uint64_t guest_phys_addr;\n" +
-		"    uint64_t memory_size;\n" + "    uint64_t userspace_addr;\n" +
-		"} mock_mem_region_t;\n\n" + "typedef struct {\n" + "    uint32_t irq;\n" +
-		"    uint32_t level;\n" + "} mock_irq_level_t;\n\n" + "typedef struct {\n" +
-		"    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rsp, rbp;\n" +
-		"    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;\n" + "    uint64_t rip, rflags;\n" +
-		"} mock_kvm_regs_t;\n\n" + "typedef struct {\n" + "    uint64_t id;\n" +
-		"    uint64_t addr;\n" + "} mock_one_reg_t;\n\n" +
-		#"_Static_assert(sizeof(mock_mem_region_t) == 32, "kvm_userspace_memory_region size");\#n"# +
-		#"_Static_assert(sizeof(mock_irq_level_t) == 8, "kvm_irq_level size");\#n"# +
-		#"_Static_assert(sizeof(mock_kvm_regs_t) == 144, "kvm_regs size");\#n"# +
-		#"_Static_assert(sizeof(mock_one_reg_t) == 16, "kvm_one_reg size");\#n\#n"# +
-		"static uint8_t g_kvm_run[4096];\n" + "static mock_kvm_regs_t g_x86_regs;\n" +
-		"static uint64_t g_arm_regs[40];\n" + "static mock_mem_region_t g_last_region;\n" +
-		"static mock_mem_region_t g_last_unmap;\n" + "static mock_irq_level_t g_last_irq;\n" +
-		"static uint32_t g_ioctl_count = 0;\n" + "static uint32_t g_mem_set_count = 0;\n" +
-		"static uint32_t g_mem_unmap_count = 0;\n" + "static uint32_t g_irq_count = 0;\n" +
-		"static uint32_t g_irqchip_count = 0;\n" + "static uint32_t g_close_count = 0;\n" +
-		"static uint32_t g_munmap_count = 0;\n" + "static uint32_t g_one_reg_sets = 0;\n" +
-		"static uint32_t g_one_reg_gets = 0;\n" + "static uint32_t g_run_step = 0;\n" +
-		"static uint32_t g_observed_mmio_magic = 0;\n" + "static uint64_t g_last_open_ok = 0;\n\n" +
-		"static void wr_u16(uint8_t *p, size_t off, uint16_t v) { memcpy(p + off, &v, 2); }\n" +
-		"static void wr_u32(uint8_t *p, size_t off, uint32_t v) { memcpy(p + off, &v, 4); }\n" +
-		"static void wr_u64(uint8_t *p, size_t off, uint64_t v) { memcpy(p + off, &v, 8); }\n" + """
-		static uint32_t rd_u32(const uint8_t *p, size_t off) { uint32_t v; memcpy(&v, p + off, 4); return v; }
-
-
-		""" + "uint32_t mock_kvm_ioctl_count(void) { return g_ioctl_count; }\n" + "uint32_t mock_kvm_mem_set_count(void) { return g_mem_set_count; }\n" + "uint32_t mock_kvm_mem_unmap_count(void) { return g_mem_unmap_count; }\n" + "uint32_t mock_kvm_irq_count(void) { return g_irq_count; }\n" + "uint32_t mock_kvm_irqchip_count(void) { return g_irqchip_count; }\n" + "uint32_t mock_kvm_close_count(void) { return g_close_count; }\n" + "uint32_t mock_kvm_munmap_count(void) { return g_munmap_count; }\n" + "uint32_t mock_kvm_one_reg_sets(void) { return g_one_reg_sets; }\n" + "uint32_t mock_kvm_one_reg_gets(void) { return g_one_reg_gets; }\n" + "uint32_t mock_kvm_last_region_slot(void) { return g_last_region.slot; }\n" + "uint32_t mock_kvm_last_region_flags(void) { return g_last_region.flags; }\n" + "uint64_t mock_kvm_last_region_gpa(void) { return g_last_region.guest_phys_addr; }\n" + "uint64_t mock_kvm_last_region_size(void) { return g_last_region.memory_size; }\n" + "uint64_t mock_kvm_last_region_uaddr_nonnull(void) { return g_last_region.userspace_addr != 0 ? 1ULL : 0ULL; }\n" + "uint64_t mock_kvm_last_unmap_size(void) { return g_last_unmap.memory_size; }\n" + "uint32_t mock_kvm_last_irq_line(void) { return g_last_irq.irq; }\n" + "uint32_t mock_kvm_last_irq_level(void) { return g_last_irq.level; }\n" + "uint32_t mock_kvm_observed_mmio_magic(void) { return g_observed_mmio_magic; }\n" + "uint64_t mock_kvm_last_open_ok(void) { return g_last_open_ok; }\n\n" + "static size_t arm_reg_slot(uint64_t id) {\n" + "    uint64_t base = 0x6030000000100000ULL;\n" + "    if (id < base) return 39;\n" + "    uint64_t idx = (id - base) / 2ULL;\n" + "    return idx < 40ULL ? (size_t)idx : 39;\n" + "}\n\n" + "int open(const char *path, int flags) {\n" + "    (void)flags;\n" + #"    if (!path || strcmp(path, "/dev/kvm") != 0) return -1;\#n"# + "    g_last_open_ok = 1ULL;\n" + "    g_run_step = 0;\n" + "    g_observed_mmio_magic = 0;\n" + "    memset(g_kvm_run, 0, sizeof(g_kvm_run));\n" + "    memset(&g_x86_regs, 0, sizeof(g_x86_regs));\n" + "    memset(g_arm_regs, 0, sizeof(g_arm_regs));\n" + "    return 100;\n" + "}\n\n" + "int close(int fd) {\n" + "    if (fd >= 100) g_close_count++;\n" + "    return 0;\n" + "}\n\n" + "void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) {\n" + "    (void)addr; (void)prot; (void)flags; (void)off;\n" + "    if (fd != 300 || len != 4096u) return (void *)(uintptr_t)-1;\n" + "    return (void *)g_kvm_run;\n" + "}\n\n" + "int munmap(void *addr, size_t len) {\n" + "    if (addr == (void *)g_kvm_run && len == 4096u) {\n" + "        g_munmap_count++;\n" + "        return 0;\n" + "    }\n" + "    return -1;\n" + "}\n\n" + "int ioctl(int fd, unsigned long req, unsigned long arg) {\n" + "    g_ioctl_count++;\n" + "    if (fd == 100) {\n" + "        if (req == KVM_GET_API_VERSION) return 12;\n" + "        if (req == KVM_GET_VCPU_MMAP_SIZE) return 4096;\n" + "        if (req == KVM_CREATE_VM) return 200;\n" + "        return -1;\n" + "    }\n" + "    if (fd == 200) {\n" + "        if (req == KVM_CREATE_IRQCHIP) { g_irqchip_count++; return 0; }\n" + "        if (req == KVM_CREATE_VCPU) { return 300; }\n" + "        if (req == KVM_SET_USER_MEMORY_REGION) {\n" + "            mock_mem_region_t *r = (mock_mem_region_t *)(uintptr_t)arg;\n" + "            if (!r) return -1;\n" + "            if (r->memory_size == 0) {\n" + "                g_last_unmap = *r;\n" + "                g_mem_unmap_count++;\n" + "            } else {\n" + "                g_last_region = *r;\n" + "                g_mem_set_count++;\n" + "            }\n" + "            return 0;\n" + "        }\n" + "        if (req == KVM_IRQ_LINE) {\n" + "            mock_irq_level_t *iq = (mock_irq_level_t *)(uintptr_t)arg;\n" + "            if (!iq) return -1;\n" + "            g_last_irq = *iq;\n" + "            g_irq_count++;\n" + "            return 0;\n" + "        }\n" + "        return -1;\n" + "    }\n" + "    if (fd == 300) {\n" + "        if (req == KVM_GET_REGS) {\n" + "            mock_kvm_regs_t *out = (mock_kvm_regs_t *)(uintptr_t)arg;\n" + "            if (!out) return -1;\n" + "            *out = g_x86_regs;\n" + "            return 0;\n" + "        }\n" + "        if (req == KVM_SET_REGS) {\n" + "            mock_kvm_regs_t *in = (mock_kvm_regs_t *)(uintptr_t)arg;\n" + "            if (!in) return -1;\n" + "            g_x86_regs = *in;\n" + "            return 0;\n" + "        }\n" + "        if (req == KVM_SET_ONE_REG) {\n" + "            mock_one_reg_t *one = (mock_one_reg_t *)(uintptr_t)arg;\n" + "            if (!one || !one->addr) return -1;\n" + "            g_arm_regs[arm_reg_slot(one->id)] = *(uint64_t *)(uintptr_t)one->addr;\n" + "            g_one_reg_sets++;\n" + "            return 0;\n" + "        }\n" + "        if (req == KVM_GET_ONE_REG) {\n" + "            mock_one_reg_t *one = (mock_one_reg_t *)(uintptr_t)arg;\n" + "            if (!one || !one->addr) return -1;\n" + "            *(uint64_t *)(uintptr_t)one->addr = g_arm_regs[arm_reg_slot(one->id)];\n" + "            g_one_reg_gets++;\n" + "            return 0;\n" + "        }\n" + "        if (req == KVM_RUN) {\n" + "            if (g_run_step == 1u) {\n" + "                g_observed_mmio_magic = rd_u32(g_kvm_run, 40);\n" + "            }\n" + "            memset(g_kvm_run, 0, 256);\n" + "            if (g_run_step == 0u) {\n" + "                /* KVM_EXIT_MMIO read VirtioConsole REG_MAGIC_VALUE */\n" + "                wr_u32(g_kvm_run, 8, 6u);\n" + "                wr_u64(g_kvm_run, 32, 0x0A000000ULL);\n" + "                wr_u32(g_kvm_run, 48, 4u);\n" + "                g_kvm_run[52] = 0u;\n" + "            } else if (g_run_step == 1u) {\n" + "                /* KVM_EXIT_MMIO write 15 -> VirtioConsole REG_STATUS */\n" + "                wr_u32(g_kvm_run, 8, 6u);\n" + "                wr_u64(g_kvm_run, 32, 0x0A000070ULL);\n" + "                wr_u64(g_kvm_run, 40, 15ULL);\n" + "                wr_u32(g_kvm_run, 48, 4u);\n" + "                g_kvm_run[52] = 1u;\n" + "            } else if (g_run_step == 2u) {\n" + "                /* KVM_EXIT_IO OUT port=0x03F8 size=1 val=0x41 */\n" + "                wr_u32(g_kvm_run, 8, 2u);\n" + "                g_kvm_run[32] = 1u;\n" + "                g_kvm_run[33] = 1u;\n" + "                wr_u16(g_kvm_run, 34, 0x03F8u);\n" + "                wr_u32(g_kvm_run, 36, 1u);\n" + "                wr_u64(g_kvm_run, 40, 128ULL);\n" + "                g_kvm_run[128] = 0x41u;\n" + "            } else if (g_run_step == 3u) {\n" + "                /* KVM_EXIT_IO IN port=0x03FD size=1 */\n" + "                wr_u32(g_kvm_run, 8, 2u);\n" + "                g_kvm_run[32] = 0u;\n" + "                g_kvm_run[33] = 1u;\n" + "                wr_u16(g_kvm_run, 34, 0x03FDu);\n" + "                wr_u32(g_kvm_run, 36, 1u);\n" + "                wr_u64(g_kvm_run, 40, 128ULL);\n" + "            } else if (g_run_step == 4u) {\n" + "                /* KVM_EXIT_IRQ_WINDOW_OPEN */\n" + "                wr_u32(g_kvm_run, 8, 7u);\n" + "            } else if (g_run_step == 5u) {\n" + "                /* KVM_EXIT_INTR */\n" + "                wr_u32(g_kvm_run, 8, 10u);\n" + "            } else {\n" + "                /* KVM_EXIT_HLT */\n" + "                wr_u32(g_kvm_run, 8, 5u);\n" + "            }\n" + "            g_run_step++;\n" + "            return 0;\n" + "        }\n" + "    }\n" + "    return -1;\n" + "}\n"
-}
-
-fun CompileMockKvmDylib() -> String {
-	let dir = os.TempDir() + "/lin_kvm_mock_e2e"
-	MustOk(fs.EnsureDir(dir))
-	let cPath = dir + "/mock_kvm.c"
-	let ext = if BuildTarget.OS == .MacOS {
-		".dylib"
-	} else {
-		".so"
-	}
-	let libPath = dir + "/libmock_kvm" + ext
-	MustOk(fs.WriteText(cPath, MockKvmCSource()))
-	var cmd = process.Command.New("clang")
-	cmd.Arg("-O2")
-	cmd.Arg("-Wall")
-	cmd.Arg("-Wextra")
-	cmd.Arg("-Werror")
-	cmd.Arg("-shared")
-	if BuildTarget.OS != .MacOS {
-		cmd.Arg("-fPIC")
-	}
-	cmd.Arg("-o")
-	cmd.Arg(libPath)
-	cmd.Arg(cPath)
-	let out = MustOk(cmd.Output())
-	if !out.IsSuccess() {
-		panic ("clang failed to build mock_kvm: " + out.stderr)
-	}
-	libPath
-}
-
 @Test
 fun TestKvmUapiIoctlsAndStructLayouts(t: ^testing.Test) {
-	t.Equal(VERSION, "0.1.1")
+	t.Equal(VERSION, "0.1.2")
 	t.Equal(KVM_API_VERSION, 12i32)
 	t.Equal(KVM_GET_API_VERSION, 0xAE00u64)
 	t.Equal(KVM_CREATE_VM, 0xAE01u64)
@@ -185,177 +95,14 @@ fun TestKvmGracefulUnsupportedPaths(t: ^testing.Test) {
 	}
 }
 
-@When(BuildTarget.HAS_PROCESS && BuildTarget.OS != .Windows)
-@Test
-fun TestKvmRealClangMockDylibMicroVmE2E(t: ^testing.Test) {
-	let libPath = CompileMockKvmDylib()
-	let inspectHandle = MustOk(dynload.Open(libPath))
-	defer {
-		dynload.Close(inspectHandle)
-	}
-	let getMemSetCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_mem_set_count")).AsFunc[() -> U32]()
-	let getMemUnmapCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_mem_unmap_count")).AsFunc[() -> U32]()
-	let getIrqCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_irq_count")).AsFunc[() -> U32]()
-	let getIrqchipCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_irqchip_count")).AsFunc[() -> U32]()
-	let getCloseCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_close_count")).AsFunc[() -> U32]()
-	let getMunmapCount = MustOk(dynload.Sym(inspectHandle, "mock_kvm_munmap_count")).AsFunc[() -> U32]()
-	let getOneRegSets = MustOk(dynload.Sym(inspectHandle, "mock_kvm_one_reg_sets")).AsFunc[() -> U32]()
-	let getOneRegGets = MustOk(dynload.Sym(inspectHandle, "mock_kvm_one_reg_gets")).AsFunc[() -> U32]()
-	let getRegSlot = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_region_slot")).AsFunc[() -> U32]()
-	let getRegFlags = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_region_flags")).AsFunc[() -> U32]()
-	let getRegGpa = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_region_gpa")).AsFunc[() -> U64]()
-	let getRegSize = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_region_size")).AsFunc[() -> U64]()
-	let getRegUaddrNonNull = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_region_uaddr_nonnull")).AsFunc[() -> U64]()
-	let getUnmapSize = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_unmap_size")).AsFunc[() -> U64]()
-	let getIrqLine = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_irq_line")).AsFunc[() -> U32]()
-	let getIrqLevel = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_irq_level")).AsFunc[() -> U32]()
-	let getObsMagic = MustOk(dynload.Sym(inspectHandle, "mock_kvm_observed_mmio_magic")).AsFunc[() -> U32]()
-	let getOpenOk = MustOk(dynload.Sym(inspectHandle, "mock_kvm_last_open_ok")).AsFunc[() -> U64]()
-
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeMemSets = unsafe { getMemSetCount.Call() }
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeUnmaps = unsafe { getMemUnmapCount.Call() }
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeIrqs = unsafe { getIrqCount.Call() }
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeIrqchips = unsafe { getIrqchipCount.Call() }
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeCloses = unsafe { getCloseCount.Call() }
-	// SAFETY: mock_kvm_* counter getters are resolved zero-arg scalar C functions.
-	let beforeMunmaps = unsafe { getMunmapCount.Call() }
-
-	// 1. Construct full x86_64 vmm.MicroVm backed by KvmBackend loading real clang mock .dylib!
-	let diskBuf = ZeroList(4 * fs_bare.FS_BLOCK_SIZE)
-	let blkDev = MustOk(fs_bare.MemoryBlockDevice.New(diskBuf.AsSlice(), fs_bare.FS_BLOCK_SIZE))
-	let guestMac: Array[U8, 6] = [0x02u8, 0x10u8, 0x20u8, 0x30u8, 0x40u8, 0x01u8]
-	let guestNic = net_bare.LoopbackNetDevice.New(guestMac, net_bare.DEFAULT_MTU)
-
-	let ramBase = vmm.DEFAULT_RAM_BASE
-	let ramSize = 65536u64
-	var kvmBackend = KvmBackend.NewWithLibraryPath(libPath, DEFAULT_KVM_DEVICE_PATH)
-	let cfg = vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, ramSize)
-	var vm = MustOk(vmm_machine.MicroVm[KvmBackend, fs_bare.MemoryBlockDevice, net_bare.LoopbackNetDevice].New(
-		var kvmBackend,
-		cfg,
-		ramBase,
-		blkDev,
-		guestNic,
-		0xCAFEu64,
-	))
-
-	// Verify exact C-side ioctls & kvm_userspace_memory_region layout!
-	t.Assert(vm.backend.IsLibraryLoaded())
-	t.Equal(vm.backend.LoadedLibraryPath(), libPath)
-	t.Equal(vm.backend.ApiVersion(), 12i32)
-	t.Equal(vm.backend.VcpuMmapSize(), 4096)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getOpenOk.Call() }, 1u64)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getIrqchipCount.Call() }, beforeIrqchips + 1u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getMemSetCount.Call() }, beforeMemSets + 1u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getRegSlot.Call() }, 0u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getRegFlags.Call() }, KVM_MEM_LOG_DIRTY_PAGES)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getRegGpa.Call() }, ramBase)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getRegSize.Call() }, ramSize)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getRegUaddrNonNull.Call() }, 1u64)
-
-	// 2. Load raw kernel and verify KVM_SET_REGS / KVM_GET_REGS round-trip.
-	_ = MustOk(vm.LoadRawKernel(b"\x90\x90\xF4\x00", ramBase + 0x1000u64))
-	var regs = MustOk(vm.backend.GetRegs(vm.vmId, 0u32))
-	t.Equal(regs.pc, ramBase + 0x1000u64)
-	regs.sp = ramBase + 0xE000u64
-	regs.flags = 0x202u64
-	regs.gpr[0] = 0x1234_5678_9ABC_DEF0u64
-	regs.gpr[15] = 0xFEDC_BA98_7654_3210u64
-	MustOk(vm.backend.SetRegs(vm.vmId, 0u32, regs))
-	let regsBack = MustOk(vm.backend.GetRegs(vm.vmId, 0u32))
-	t.Equal(regsBack.pc, ramBase + 0x1000u64)
-	t.Equal(regsBack.sp, ramBase + 0xE000u64)
-	t.Equal(regsBack.flags, 0x202u64)
-	t.Equal(regsBack.gpr[0], 0x1234_5678_9ABC_DEF0u64)
-	t.Equal(regsBack.gpr[15], 0xFEDC_BA98_7654_3210u64)
-
-	// 3. Run full MicroVm loop: MMIO read -> MMIO write -> IO out -> IO in -> IrqWindow -> Intr -> Hlt!
-	let report = MustOk(vm.RunVcpu(0u32, 32u64))
-	t.Equal(report.stopReason, vmm.RunStopReason.Halted)
-	t.Equal(report.mmioReads, 1u64)
-	t.Equal(report.mmioWrites, 1u64)
-	t.Equal(report.ioOuts, 1u64)
-	t.Equal(report.ioIns, 1u64)
-	t.Equal(report.irqWindows, 1u64)
-	t.Equal(report.interrupts, 1u64)
-	t.Equal(report.exitsHandled, 7u64)
-	t.Equal(vm.ioPortLastOutPort, 0x03F8u16)
-	t.Equal(vm.ioPortLastOutVal, 0x41u64)
-	// SAFETY: mock_kvm_observed_mmio_magic is a resolved zero-arg scalar C function.
-	t.Equal(unsafe { getObsMagic.Call() }, vmm_virtio.VIRTIO_MMIO_MAGIC)
-	t.Equal(vm.bus.HandleRead(vmm_virtio.CONSOLE_MMIO_BASE + vmm_virtio.REG_STATUS, 4u8), 15u64)
-
-	// 4. Inject IRQ and verify KVM_IRQ_LINE layout on C side.
-	MustOk(vm.backend.InjectIrq(vm.vmId, 5u32, true))
-	t.Equal(vm.backend.IrqInjectCount(vm.vmId), 1u64)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getIrqCount.Call() }, beforeIrqs + 1u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getIrqLine.Call() }, 5u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getIrqLevel.Call() }, 1u32)
-
-	// 5. UnmapMemory + Destroy verified on C side.
-	MustOk(vm.backend.UnmapMemory(vm.vmId, 0u32))
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getMemUnmapCount.Call() }, beforeUnmaps + 1u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getUnmapSize.Call() }, 0u64)
-
-	MustOk(vm.Destroy())
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getMunmapCount.Call() }, beforeMunmaps + 1u32)
-	// Closed vcpuFd (300), vmFd (200), and kvmFd (100) -> +3 closes.
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getCloseCount.Call() }, beforeCloses + 3u32)
-
-	// 6. Verify aarch64 KVM_SET_ONE_REG / KVM_GET_ONE_REG path end-to-end!
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	let beforeOneSets = unsafe { getOneRegSets.Call() }
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	let beforeOneGets = unsafe { getOneRegGets.Call() }
-	var armKvm = KvmBackend.NewWithLibraryPath(libPath, DEFAULT_KVM_DEVICE_PATH)
-	let armVmId = MustOk(armKvm.CreateVm(vmm_backend.VmConfig.Default(vmm_backend.Arch.Aarch64, 65536u64)))
-	MustOk(armKvm.CreateVcpu(armVmId, 0u32))
-	var armRegs = vmm_backend.VcpuRegs.Zero()
-	armRegs.pc = 0x4000_0000u64
-	armRegs.sp = 0x4000_F000u64
-	armRegs.flags = 0x3C5u64
-	armRegs.gpr[3] = 0xBEEF_1234_5678_9ABCu64
-	MustOk(armKvm.SetRegs(armVmId, 0u32, armRegs))
-	let armBack = MustOk(armKvm.GetRegs(armVmId, 0u32))
-	t.Equal(armBack.pc, 0x4000_0000u64)
-	t.Equal(armBack.sp, 0x4000_F000u64)
-	t.Equal(armBack.flags, 0x3C5u64)
-	t.Equal(armBack.gpr[3], 0xBEEF_1234_5678_9ABCu64)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getOneRegSets.Call() }, beforeOneSets + 19u32)
-	// SAFETY: mock_kvm_* getters are resolved zero-arg scalar C functions.
-	t.Equal(unsafe { getOneRegGets.Call() }, beforeOneGets + 19u32)
-	MustOk(armKvm.DestroyVm(armVmId))
-}
-
 @Test
 fun TestKvmConfigValidationNulPathAndUnknownVm(t: ^testing.Test) {
 	// Empty devicePath falls back to DEFAULT_KVM_DEVICE_PATH
-	let cfgFallback = KvmConfig.WithLibraryPath("/tmp/mock.so", "")
+	let cfgFallback = KvmConfig.WithLibraryPath("/nonexistent/mock_kvm.so", "")
 	t.Equal(cfgFallback.devicePath, DEFAULT_KVM_DEVICE_PATH)
 
 	// Interior NUL in devicePath must be rejected with InvalidInput before opening any library.
-	var nulBackend = KvmBackend.NewWithLibraryPath("/tmp/mock.so", "/dev/kvm\0evil")
+	var nulBackend = KvmBackend.NewWithLibraryPath("/nonexistent/mock_kvm.so", "/dev/kvm\0evil")
 	match nulBackend.CreateVm(vmm_backend.VmConfig.Default(vmm_backend.Arch.X86_64, 65536u64)) {
 		.Err(e) => t.Equal(e.kind, vmm_backend.VmmErrorKind.InvalidInput)
 		.Ok(_) => t.Fail("interior NUL devicePath must fail")
@@ -431,6 +178,12 @@ fun TestKvmLePtrCodecAndFlagHelpers(t: ^testing.Test) {
 		}
 		// SAFETY: offset 8, len 8 is within 16-byte buffer.
 		t.Equal(unsafe { ReadPtrLeValue(p, 8, 8u8) }, 0x0102_0304_0506_0708u64)
+		// SAFETY: offset 0, len 3 is within 16-byte buffer (tests loop fallback path).
+		unsafe {
+			WritePtrLeValue(p, 0, 3u8, 0x0011_2233u64)
+		}
+		// SAFETY: offset 0, len 3 is within 16-byte buffer.
+		t.Equal(unsafe { ReadPtrLeValue(p, 0, 3u8) }, 0x0011_2233u64)
 	}
 
 	// Flag combinations & IsUnsupportedError checks

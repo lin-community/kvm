@@ -1,7 +1,6 @@
 //! Linux `/dev/kvm` ioctl hypervisor backend implementing `vmm.backend.HypervisorBackend`
 //! via `dynload` dynamic symbol resolution (`open`/`close`/`ioctl`/`mmap`/`munmap`).
 
-import core.ffi
 import dynload
 import vmm.backend as vmm_backend
 
@@ -58,16 +57,17 @@ fun ResolveKvmSyscallOps(handle: dynload.DynHandle, path: String) -> KvmSyscallO
 }
 
 fun ToNulBytes(s: String) -> ?List[U8] {
-	let out = List[U8].WithCapacity(s.Len() + 1)
+	let bs = s.Bytes()
+	let n = bs.Len()
 	var i: I64 = 0
-	for i < s.Len() {
-		let b = s.ByteAt(i)
-		if b == 0u8 {
+	for i < n {
+		if bs[i] == 0u8 {
 			return .None
 		}
-		out.Push(b)
 		i += 1
 	}
+	let out = List[U8].WithCapacity(n + 1)
+	out.AppendSlice(bs)
 	out.Push(0u8)
 	.Some(out)
 }
@@ -102,6 +102,8 @@ struct KvmVmState {
 }
 
 /// Returns `true` when compiled for Linux (`BuildTarget.OS == .Linux`).
+@Inline
+@NoGC
 pub fun IsHostSupported() -> Bool {
 	BuildTarget.OS == .Linux
 }
@@ -177,9 +179,11 @@ def KvmBackend {
 	}
 
 	fun RequireVm(self, vmId: U32) -> I64 ! vmm_backend.VmmError {
+		let vms = self.vms.AsSlice()
+		let n = vms.Len()
 		var i: I64 = 0
-		for i < self.vms.Len() {
-			if self.vms[i].id == vmId && !self.vms[i].destroyed {
+		for i < n {
+			if vms[i].id == vmId && !vms[i].destroyed {
 				return .Ok(i)
 			}
 			i += 1
@@ -187,10 +191,13 @@ def KvmBackend {
 		.Err(vmm_backend.NewVmmError(.NotFound, "kvm: vm not found"))
 	}
 
+	@Inline
 	fun FindVcpuIndex(self, vmIdx: I64, vcpuId: U32) -> I64 {
+		let vcpus = self.vms[vmIdx].vcpus.AsSlice()
+		let n = vcpus.Len()
 		var i: I64 = 0
-		for i < self.vms[vmIdx].vcpus.Len() {
-			if self.vms[vmIdx].vcpus[i].id == vcpuId {
+		for i < n {
+			if vcpus[i].id == vcpuId {
 				return i
 			}
 			i += 1
@@ -206,10 +213,13 @@ def KvmBackend {
 		.Ok(idx)
 	}
 
+	@Inline
 	fun FindSlotIndex(self, vmIdx: I64, slotId: U32) -> I64 {
+		let slots = self.vms[vmIdx].slots.AsSlice()
+		let n = slots.Len()
 		var i: I64 = 0
-		for i < self.vms[vmIdx].slots.Len() {
-			if self.vms[vmIdx].slots[i].mapping.slotId == slotId {
+		for i < n {
+			if slots[i].mapping.slotId == slotId {
 				return i
 			}
 			i += 1
@@ -217,6 +227,7 @@ def KvmBackend {
 		-1
 	}
 
+	@Inline
 	fun CallIoctl(ops: KvmSyscallOps, fd: I32, req: U64, arg: U64) -> I32 {
 		// SAFETY: ops.ioctlSym is resolved POSIX ioctl; caller validates fd, request code, and arg pointer lifetime.
 		unsafe {
@@ -302,333 +313,6 @@ def KvmBackend {
 			cpu.awaitingMmioRead = false
 		}
 		self.vms[vmIdx].vcpus[cpuIdx] = cpu
-		.Ok(.())
-	}
-}
-
-def KvmBackend: vmm_backend.HypervisorBackend {
-	pub fun Capabilities(self) -> vmm_backend.BackendCapabilities {
-		vmm_backend.BackendCapabilities{
-			name: "kvm"
-			maxVcpus: self.config.maxVcpus
-			maxMemoryRegions: 512i32
-			supportsDirtyLog: true
-			supportsIrqChip: true
-		}
-	}
-
-	pub fun CreateVm(var self, config: vmm_backend.VmConfig) -> U32 ! vmm_backend.VmmError {
-		if config.arch == .Riscv64 {
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: unsupported: riscv64 guests are not enabled"))
-		}
-		if config.vcpuCount <= 0i32 || config.vcpuCount > self.config.maxVcpus || config.memoryBytes == 0u64 {
-			return .Err(vmm_backend.NewVmmError(.InvalidInput, "kvm: invalid VM config"))
-		}
-		let devBuf = match ToNulBytes(self.config.devicePath) {
-			.Some(b) => b
-			.None => return .Err(vmm_backend.NewVmmError(.InvalidInput, "kvm: devicePath contains NUL byte"))
-		}
-		let ops = try self.EnsureOps()
-		let devSlice = devBuf.AsSlice()
-		let openFn = ops.openSym.AsFunc[(*U8, I32) -> I32]()
-		var kvmFd: I32 = -1i32
-		fixed (devSlice) {
-			// SAFETY: devSlice is a pinned NUL-terminated path passed to resolved POSIX open(2).
-			kvmFd = unsafe {
-				openFn.Call(devSlice.AsPtr(), POSIX_O_RDWR | POSIX_O_CLOEXEC)
-			}
-		}
-		if kvmFd < 0i32 {
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: unsupported: cannot open " + self.config.devicePath))
-		}
-		let apiVer = KvmBackend.CallIoctl(ops, kvmFd, KVM_GET_API_VERSION, 0u64)
-		let mmapSize = KvmBackend.CallIoctl(ops, kvmFd, KVM_GET_VCPU_MMAP_SIZE, 0u64) as I64
-		if apiVer != KVM_API_VERSION || mmapSize < KVM_RUN_MIN_MMAP_SIZE {
-			KvmBackend.CallClose(ops, kvmFd)
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: unsupported: invalid KVM API or mmap size"))
-		}
-		let vmFd = KvmBackend.CallIoctl(ops, kvmFd, KVM_CREATE_VM, 0u64)
-		if vmFd < 0i32 {
-			KvmBackend.CallClose(ops, kvmFd)
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: KVM_CREATE_VM failed"))
-		}
-		if config.enableIrqChip && KvmBackend.CallIoctl(ops, vmFd, KVM_CREATE_IRQCHIP, 0u64) < 0i32 {
-			KvmBackend.CallClose(ops, vmFd)
-			KvmBackend.CallClose(ops, kvmFd)
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: KVM_CREATE_IRQCHIP failed"))
-		}
-		let id = self.nextVmId
-		self.nextVmId += 1u32
-		self.lastApiVersion = apiVer
-		self.lastVcpuMmapSize = mmapSize
-		self.vms.Push(KvmVmState{
-			id: id
-			config: config
-			kvmFd: kvmFd
-			vmFd: vmFd
-			vcpuMmapSize: mmapSize
-			destroyed: false
-			slots: []
-			vcpus: []
-			irqInjectCount: 0u64
-		})
-		.Ok(id)
-	}
-
-	pub fun DestroyVm(var self, vmId: U32) -> Unit ! vmm_backend.VmmError {
-		let idx = try self.RequireVm(vmId)
-		let ops = try self.EnsureOps()
-		let munmapFn = ops.munmapSym.AsFunc[(*ffi.CVoid, USize) -> I32]()
-		var i: I64 = 0
-		for i < self.vms[idx].vcpus.Len() {
-			let cpu = self.vms[idx].vcpus[i]
-			// SAFETY: cpu.runPtr and cpu.runSize were returned by mmap(2) for this vCPU and are unmapped once during DestroyVm.
-			_ = unsafe {
-				munmapFn.Call(cpu.runPtr as *ffi.CVoid, cpu.runSize as USize)
-			}
-			KvmBackend.CallClose(ops, cpu.fd)
-			i += 1
-		}
-		KvmBackend.CallClose(ops, self.vms[idx].vmFd)
-		KvmBackend.CallClose(ops, self.vms[idx].kvmFd)
-		var vm = self.vms[idx]
-		vm.destroyed = true
-		vm.slots = []
-		vm.vcpus = []
-		self.vms[idx] = vm
-		.Ok(.())
-	}
-
-	pub fun MapMemory(
-		var self,
-		vmId: U32,
-		mapping: vmm_backend.GuestMemMapping,
-		hostBacking: List[U8],
-	) -> Unit ! vmm_backend.VmmError {
-		let idx = try self.RequireVm(vmId)
-		if mapping.size == 0u64 || hostBacking.Len() as U64 != mapping.size {
-			return .Err(vmm_backend.NewVmmError(.InvalidInput, "kvm: hostBacking length mismatch"))
-		}
-		if self.FindSlotIndex(idx, mapping.slotId) >= 0 {
-			return .Err(vmm_backend.NewVmmError(.AlreadyExists, "kvm: memory slot already mapped"))
-		}
-		let ops = try self.EnsureOps()
-		let backingSlice = hostBacking.AsSlice()
-		var uaddr: U64 = 0u64
-		fixed (backingSlice) {
-			// SAFETY: backingSlice is pinned by fixed and its backing List is retained in self.vms[idx].slots until unmap/destroy.
-			uaddr = unsafe { backingSlice.AsPtr() as USize as U64 }
-		}
-		var region = KvmUserspaceMemoryRegion{
-			slot: mapping.slotId
-			flags: EncodeKvmMemFlags(mapping.flags)
-			guestPhysAddr: mapping.guestPhysAddr
-			memorySize: mapping.size
-			userspaceAddr: uaddr
-		}
-		try KvmBackend.SetMemRegion(ops, self.vms[idx].vmFd, var region)
-		self.vms[idx].slots.Push(KvmMappedSlot{ mapping: mapping; backing: hostBacking })
-		.Ok(.())
-	}
-
-	pub fun UnmapMemory(var self, vmId: U32, slotId: U32) -> Unit ! vmm_backend.VmmError {
-		let idx = try self.RequireVm(vmId)
-		let found = self.FindSlotIndex(idx, slotId)
-		if found < 0 {
-			return .Err(vmm_backend.NewVmmError(.NotFound, "kvm: memory slot not found"))
-		}
-		let ops = try self.EnsureOps()
-		let m = self.vms[idx].slots[found].mapping
-		var region = KvmUserspaceMemoryRegion{
-			slot: m.slotId
-			flags: 0u32
-			guestPhysAddr: m.guestPhysAddr
-			memorySize: 0u64
-			userspaceAddr: 0u64
-		}
-		try KvmBackend.SetMemRegion(ops, self.vms[idx].vmFd, var region)
-		let kept = List[KvmMappedSlot].WithCapacity(self.vms[idx].slots.Len() - 1)
-		var i: I64 = 0
-		for i < self.vms[idx].slots.Len() {
-			if i != found {
-				kept.Push(self.vms[idx].slots[i])
-			}
-			i += 1
-		}
-		var vm = self.vms[idx]
-		vm.slots = kept
-		self.vms[idx] = vm
-		.Ok(.())
-	}
-
-	pub fun CreateVcpu(var self, vmId: U32, vcpuId: U32) -> Unit ! vmm_backend.VmmError {
-		let idx = try self.RequireVm(vmId)
-		if vcpuId as I32 >= self.vms[idx].config.vcpuCount {
-			return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: vcpuId exceeds vm vcpuCount"))
-		}
-		if self.FindVcpuIndex(idx, vcpuId) >= 0 {
-			return .Err(vmm_backend.NewVmmError(.AlreadyExists, "kvm: vcpu already created"))
-		}
-		let ops = try self.EnsureOps()
-		let vcpuFd = try KvmBackend.CheckIoctl(ops, self.vms[idx].vmFd, KVM_CREATE_VCPU, vcpuId as U64, "KVM_CREATE_VCPU")
-		let sz = self.vms[idx].vcpuMmapSize
-		let mmapFn = ops.mmapSym.AsFunc[(?*ffi.CVoid, USize, I32, I32, I32, I64) -> ?*ffi.CVoid]()
-		// SAFETY: mmapFn is resolved POSIX mmap(2); vcpuFd is a valid KVM vCPU fd and sz >= KVM_RUN_MIN_MMAP_SIZE.
-		let mappedOpt = unsafe {
-			mmapFn.Call(.None, sz as USize, POSIX_PROT_READ | POSIX_PROT_WRITE, POSIX_MAP_SHARED, vcpuFd, 0)
-		}
-		let rawPtr = match mappedOpt {
-			.Some(p) => p
-			.None => {
-				KvmBackend.CallClose(ops, vcpuFd)
-				return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: mmap(kvm_run) returned NULL"))
-			}
-		}
-		if rawPtr as USize == 0usize - 1usize {
-			KvmBackend.CallClose(ops, vcpuFd)
-			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: mmap(kvm_run) failed"))
-		}
-		self.vms[idx].vcpus.Push(KvmVcpuState{
-			id: vcpuId
-			fd: vcpuFd
-			runPtr: rawPtr as *U8
-			runSize: sz
-			awaitingMmioRead: false
-			pendingMmioSize: 0u8
-			awaitingIoIn: false
-			pendingIoOffset: 0
-			pendingIoSize: 0u8
-		})
-		.Ok(.())
-	}
-
-	pub fun GetRegs(self, vmId: U32, vcpuId: U32) -> vmm_backend.VcpuRegs ! vmm_backend.VmmError {
-		let vmIdx = try self.RequireVm(vmId)
-		let cpuIdx = try self.RequireVcpu(vmIdx, vcpuId)
-		let ops = try self.EnsureOps()
-		let fd = self.vms[vmIdx].vcpus[cpuIdx].fd
-		if self.vms[vmIdx].config.arch == .X86_64 {
-			var kregs = VcpuRegsToKvmX86(vmm_backend.VcpuRegs.Zero())
-			// SAFETY: kregs is a 144-byte @ReprC KvmRegsX86 stack local alive for this synchronous KVM_GET_REGS ioctl.
-			let kregsAddr = unsafe { &kregs as USize as U64 }
-			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_GET_REGS, kregsAddr, "KVM_GET_REGS")
-			return .Ok(KvmX86ToVcpuRegs(kregs))
-		}
-		KvmBackend.Arm64RegSync(ops, fd, KVM_GET_ONE_REG, vmm_backend.VcpuRegs.Zero())
-	}
-
-	pub fun SetRegs(var self, vmId: U32, vcpuId: U32, regs: vmm_backend.VcpuRegs) -> Unit ! vmm_backend.VmmError {
-		let vmIdx = try self.RequireVm(vmId)
-		let cpuIdx = try self.RequireVcpu(vmIdx, vcpuId)
-		let ops = try self.EnsureOps()
-		let fd = self.vms[vmIdx].vcpus[cpuIdx].fd
-		if self.vms[vmIdx].config.arch == .X86_64 {
-			var kregs = VcpuRegsToKvmX86(regs)
-			// SAFETY: kregs is a 144-byte @ReprC KvmRegsX86 stack local alive for this synchronous KVM_SET_REGS ioctl.
-			let kregsAddr = unsafe { &kregs as USize as U64 }
-			_ = try KvmBackend.CheckIoctl(ops, fd, KVM_SET_REGS, kregsAddr, "KVM_SET_REGS")
-			return .Ok(.())
-		}
-		_ = try KvmBackend.Arm64RegSync(ops, fd, KVM_SET_ONE_REG, regs)
-		.Ok(.())
-	}
-
-	pub fun RunVcpu(var self, vmId: U32, vcpuId: U32) -> vmm_backend.VcpuExit ! vmm_backend.VmmError {
-		let vmIdx = try self.RequireVm(vmId)
-		let cpuIdx = try self.RequireVcpu(vmIdx, vcpuId)
-		var cpu = self.vms[vmIdx].vcpus[cpuIdx]
-		if cpu.awaitingMmioRead || cpu.awaitingIoIn {
-			return .Err(vmm_backend.NewVmmError(.InvalidState, "kvm: pending MMIO/IO read must complete before RunVcpu"))
-		}
-		let ops = try self.EnsureOps()
-		_ = try KvmBackend.CheckIoctl(ops, cpu.fd, KVM_RUN, 0u64, "KVM_RUN")
-		// SAFETY: cpu.runPtr is an active mmap'd kvm_run page of at least KVM_RUN_MIN_MMAP_SIZE (64) bytes; offset 8..12 is exit_reason.
-		let reason = unsafe {
-			ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_EXIT_REASON, 4u8) as U32
-		}
-		if reason == KVM_EXIT_MMIO {
-			// SAFETY: kvm_run mmio.phys_addr at offset 32..40 is within the 64-byte minimum kvm_run mapping.
-			let physAddr = unsafe {
-				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_PHYS_ADDR, 8u8)
-			}
-			// SAFETY: kvm_run mmio.len at offset 48..52 is within the 64-byte minimum kvm_run mapping.
-			let lenRaw = unsafe { ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_LEN, 4u8) }
-			if lenRaw == 0u64 || lenRaw > 8u64 {
-				return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: KVM_EXIT_MMIO len out of bounds"))
-			}
-			let len = lenRaw as U8
-			// SAFETY: kvm_run mmio.is_write at offset 52 is within the 64-byte minimum kvm_run mapping.
-			let isWrite = unsafe { cpu.runPtr[KVM_RUN_OFF_MMIO_IS_WRITE] }
-			if isWrite != 0u8 {
-				// SAFETY: kvm_run mmio.data at offset 40..48 with validated len in 1..=8 is within the 64-byte minimum mapping.
-				let val = unsafe { ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_MMIO_DATA, len) }
-				return .Ok(.MmioWrite(physAddr, len, val))
-			}
-			cpu.awaitingMmioRead = true
-			cpu.pendingMmioSize = len
-			self.vms[vmIdx].vcpus[cpuIdx] = cpu
-			return .Ok(.MmioRead(physAddr, len))
-		}
-		if reason == KVM_EXIT_IO {
-			// SAFETY: kvm_run io.direction at offset 32 is within the 64-byte minimum kvm_run mapping.
-			let dir = unsafe { cpu.runPtr[KVM_RUN_OFF_IO_DIR] }
-			// SAFETY: kvm_run io.size at offset 33 is within the 64-byte minimum kvm_run mapping.
-			let size = unsafe { cpu.runPtr[KVM_RUN_OFF_IO_SIZE] }
-			// SAFETY: kvm_run io.port at offset 34..36 is within the 64-byte minimum kvm_run mapping.
-			let port = unsafe {
-				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_IO_PORT, 2u8) as U16
-			}
-			// SAFETY: kvm_run io.data_offset at offset 40..48 is within the 64-byte minimum kvm_run mapping.
-			let dataOff = unsafe {
-				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_IO_DATA_OFFSET, 8u8) as I64
-			}
-			if dataOff < 0 || size == 0u8 || size > 8u8 || dataOff + size as I64 > cpu.runSize {
-				return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: KVM_EXIT_IO data_offset out of bounds"))
-			}
-			if dir == KVM_EXIT_IO_OUT {
-				// SAFETY: dataOff..dataOff+size was validated above against cpu.runSize on the active kvm_run mapping.
-				let val = unsafe { ReadPtrLeValue(cpu.runPtr, dataOff, size) }
-				return .Ok(.IoOut(port, size, val))
-			}
-			cpu.awaitingIoIn = true
-			cpu.pendingIoOffset = dataOff
-			cpu.pendingIoSize = size
-			self.vms[vmIdx].vcpus[cpuIdx] = cpu
-			return .Ok(.IoIn(port, size))
-		}
-		if reason == KVM_EXIT_HLT {
-			return .Ok(.Hlt)
-		}
-		if reason == KVM_EXIT_SHUTDOWN || reason == KVM_EXIT_SYSTEM_EVENT {
-			return .Ok(.Shutdown)
-		}
-		if reason == KVM_EXIT_IRQ_WINDOW_OPEN {
-			return .Ok(.IrqWindow)
-		}
-		if reason == KVM_EXIT_INTR {
-			return .Ok(.Interrupted)
-		}
-		.Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: unsupported kvm_run exit_reason"))
-	}
-
-	pub fun CompleteMmioRead(var self, vmId: U32, vcpuId: U32, value: U64) -> Unit ! vmm_backend.VmmError {
-		self.CompletePending(vmId, vcpuId, false, value)
-	}
-
-	pub fun CompleteIoIn(var self, vmId: U32, vcpuId: U32, value: U64) -> Unit ! vmm_backend.VmmError {
-		self.CompletePending(vmId, vcpuId, true, value)
-	}
-
-	pub fun InjectIrq(var self, vmId: U32, irqLine: U32, level: Bool) -> Unit ! vmm_backend.VmmError {
-		let vmIdx = try self.RequireVm(vmId)
-		let ops = try self.EnsureOps()
-		var irq = KvmIrqLevel{ irq: irqLine; level: if level { 1u32 } else { 0u32 } }
-		// SAFETY: irq is an 8-byte @ReprC KvmIrqLevel stack local alive for this synchronous KVM_IRQ_LINE ioctl.
-		let irqAddr = unsafe { &irq as USize as U64 }
-		_ = try KvmBackend.CheckIoctl(ops, self.vms[vmIdx].vmFd, KVM_IRQ_LINE, irqAddr, "KVM_IRQ_LINE")
-		var vm = self.vms[vmIdx]
-		vm.irqInjectCount += 1u64
-		self.vms[vmIdx] = vm
 		.Ok(.())
 	}
 }
