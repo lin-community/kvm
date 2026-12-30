@@ -176,6 +176,7 @@ pub fun IsUnsupportedError(err: vmm_backend.VmmError) -> Bool {
 }
 
 /// Reads up to 8 little-endian bytes (`len` in `1..8`) from raw `base + offset`.
+// SAFETY: caller guarantees `base` is non-null and `base[offset..offset+min(len,8)]` is readable and in bounds.
 @Inline
 @NoGC
 pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
@@ -218,6 +219,7 @@ pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64 {
 }
 
 /// Writes up to 8 little-endian bytes (`len` in `1..8`) into raw `base + offset`.
+// SAFETY: caller guarantees `base` is non-null and `base[offset..offset+min(len,8)]` is writable and in bounds.
 @Inline
 @NoGC
 pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64) {
