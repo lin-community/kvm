@@ -15,7 +15,7 @@ fun ZeroList(n: I64) -> List[U8] {
 
 @Test
 fun TestKvmUapiIoctlsAndStructLayouts(t: ^testing.Test) {
-	t.Equal(VERSION, "0.1.2")
+	t.Equal(VERSION, "0.1.3")
 	t.Equal(KVM_API_VERSION, 12i32)
 	t.Equal(KVM_GET_API_VERSION, 0xAE00u64)
 	t.Equal(KVM_CREATE_VM, 0xAE01u64)
