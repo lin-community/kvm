@@ -175,7 +175,7 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 				return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: mmap(kvm_run) returned NULL"))
 			}
 		}
-		if rawPtr as USize == 0usize - 1usize {
+		if rawPtr as USize == ~0usize {
 			KvmBackend.CallClose(ops, vcpuFd)
 			return .Err(vmm_backend.NewVmmError(.HypervisorError, "kvm: mmap(kvm_run) failed"))
 		}
@@ -273,7 +273,8 @@ def KvmBackend: vmm_backend.HypervisorBackend {
 			let dataOff = unsafe {
 				ReadPtrLeValue(cpu.runPtr, KVM_RUN_OFF_IO_DATA_OFFSET, 8u8) as I64
 			}
-			if dataOff < 0 || size == 0u8 || size > 8u8 || dataOff + size as I64 > cpu.runSize {
+			if dataOff < 0 || dataOff > cpu.runSize || size == 0u8 || size > 8u8 ||
+					size as I64 > cpu.runSize - dataOff {
 				return .Err(vmm_backend.NewVmmError(.OutOfBounds, "kvm: KVM_EXIT_IO data_offset out of bounds"))
 			}
 			if dir == KVM_EXIT_IO_OUT {

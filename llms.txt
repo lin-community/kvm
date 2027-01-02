@@ -1,4 +1,4 @@
-# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+# Lin Programming Language — LLM Reference (lin 0.22.0)
 
 > Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
 
@@ -29,18 +29,6 @@ Linux `/dev/kvm` ioctl hypervisor backend implementing `vmm.backend.HypervisorBa
 - `pub fun KvmBackend.ApiVersion(self) -> I32`
 - `pub fun KvmBackend.VcpuMmapSize(self) -> I64`
 - `pub fun KvmBackend.IrqInjectCount(self, vmId: U32) -> U64`
-- `pub fun KvmBackend.Capabilities(self) -> vmm_backend.BackendCapabilities`
-- `pub fun KvmBackend.CreateVm(var self, config: vmm_backend.VmConfig) -> Result[U32,vmm_backend.VmmError]`
-- `pub fun KvmBackend.DestroyVm(var self, vmId: U32) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.MapMemory(var self, vmId: U32, mapping: vmm_backend.GuestMemMapping, hostBacking: List[U8]) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.UnmapMemory(var self, vmId: U32, slotId: U32) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.CreateVcpu(var self, vmId: U32, vcpuId: U32) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.GetRegs(self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuRegs,vmm_backend.VmmError]`
-- `pub fun KvmBackend.SetRegs(var self, vmId: U32, vcpuId: U32, regs: vmm_backend.VcpuRegs) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.RunVcpu(var self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuExit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.CompleteMmioRead(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.CompleteIoIn(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
-- `pub fun KvmBackend.InjectIrq(var self, vmId: U32, irqLine: U32, level: Bool) -> Result[Unit,vmm_backend.VmmError]`
 - `pub const VERSION: String`
 - `pub const DEFAULT_KVM_DEVICE_PATH: String`
 - `pub const KVM_LIB_ENV: String`
@@ -104,4 +92,16 @@ Linux `/dev/kvm` ioctl hypervisor backend implementing `vmm.backend.HypervisorBa
 - `pub fun IsUnsupportedError(err: vmm_backend.VmmError) -> Bool` — Returns `true` when `err` represents an unsupported host OS or unavailable `/dev/kvm`.
 - `pub unsafe fun ReadPtrLeValue(base: *U8, offset: I64, len: U8) -> U64` — Reads up to 8 little-endian bytes (`len` in `1..8`) from raw `base + offset`.
 - `pub unsafe fun WritePtrLeValue(base: *U8, offset: I64, len: U8, value: U64)` — Writes up to 8 little-endian bytes (`len` in `1..8`) into raw `base + offset`.
+- `pub fun KvmBackend.Capabilities(self) -> vmm_backend.BackendCapabilities`
+- `pub fun KvmBackend.CreateVm(var self, config: vmm_backend.VmConfig) -> Result[U32,vmm_backend.VmmError]`
+- `pub fun KvmBackend.DestroyVm(var self, vmId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.MapMemory(var self, vmId: U32, mapping: vmm_backend.GuestMemMapping, hostBacking: List[U8]) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.UnmapMemory(var self, vmId: U32, slotId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CreateVcpu(var self, vmId: U32, vcpuId: U32) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.GetRegs(self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuRegs,vmm_backend.VmmError]`
+- `pub fun KvmBackend.SetRegs(var self, vmId: U32, vcpuId: U32, regs: vmm_backend.VcpuRegs) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.RunVcpu(var self, vmId: U32, vcpuId: U32) -> Result[vmm_backend.VcpuExit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CompleteMmioRead(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.CompleteIoIn(var self, vmId: U32, vcpuId: U32, value: U64) -> Result[Unit,vmm_backend.VmmError]`
+- `pub fun KvmBackend.InjectIrq(var self, vmId: U32, irqLine: U32, level: Bool) -> Result[Unit,vmm_backend.VmmError]`
 

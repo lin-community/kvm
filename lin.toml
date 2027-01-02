@@ -1,6 +1,6 @@
 [package]
 name = "kvm"
-version = "0.1.4"
+version = "0.1.5"
 lin = ">=0.22.0"
 entry = "src"
 description = "Linux /dev/kvm ioctl hypervisor backend implementing vmm.backend.HypervisorBackend via dynload with exact x86_64/aarch64 UAPI ioctl numbers and kvm_run ABI layouts."
@@ -8,7 +8,7 @@ description_zh = "基于 dynload 实现 vmm.backend.HypervisorBackend 契约的 
 license = "Apache-2.0"
 
 [dependencies]
-vmm = { pkg = "lin-community/vmm", version = "^0.1.1" }
+vmm = { pkg = "lin-community/vmm", version = "^0.3.0" }
 dynload = { pkg = "lin-community/dynload", version = ">=0.1.7" }
 
 [dev-dependencies]

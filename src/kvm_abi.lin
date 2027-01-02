@@ -3,7 +3,7 @@
 
 import vmm.backend as vmm_backend
 
-pub const VERSION: String = "0.1.3"
+pub const VERSION: String = "0.1.5"
 pub const DEFAULT_KVM_DEVICE_PATH: String = "/dev/kvm"
 pub const KVM_LIB_ENV: String = "LIN_KVM_LIB"
 pub const KVM_API_VERSION: I32 = 12i32
@@ -112,14 +112,7 @@ pub struct KvmOneReg {
 @Inline
 @NoGC
 pub fun EncodeKvmMemFlags(flags: vmm_backend.MemoryRegionFlags) -> U32 {
-	var out: U32 = 0u32
-	if flags.logDirty {
-		out = out | KVM_MEM_LOG_DIRTY_PAGES
-	}
-	if !flags.write {
-		out = out | KVM_MEM_READONLY
-	}
-	out
+	(flags.logDirty as U32) | ((!flags.write as U32) << 1u32)
 }
 
 /// Returns the ARM64 `KVM_GET_ONE_REG` ID for general-purpose register `x0..x30`.

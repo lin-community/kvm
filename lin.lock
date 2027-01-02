@@ -5,9 +5,9 @@ version = 1
 name = "bytes"
 git = "https://github.com/lin-community/bytes.git"
 requested = "version:^0.3.8"
-rev = "bf436ccde73006ebed00090c78f492d3356d4c3d"
+rev = "7e4cebec936793ce7bd23e50f97a315efac9f86a"
 pkg = "lin-community/bytes"
-version = "0.3.9"
+version = "0.3.10"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -60,9 +60,9 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "vmm"
 git = "https://github.com/lin-community/vmm.git"
-requested = "version:^0.1.1"
-rev = "a3e5d67078b604cef3ba4ab652b3e30795dd0c75"
+requested = "version:^0.3.0"
+rev = "32db315d56c98a5821d14cc696ec0b42a16c67e3"
 pkg = "lin-community/vmm"
-version = "0.1.1"
+version = "0.3.0"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["fs_bare", "net_bare"]
